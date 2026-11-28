@@ -12,11 +12,21 @@ class BuildingSpec(BaseModel):
 
     id: str = Field(default="", description="Optional stable archetype identifier")
     name: str = Field(..., min_length=1, description="Human-readable building name")
-    description: str = Field(..., description="Engineering description and vulnerability context")
-    x_bays: list[float] = Field(..., min_length=1, description="Bay widths along global X axis (m)")
-    y_bays: list[float] = Field(..., min_length=1, description="Bay widths along global Y axis (m)")
-    story_heights: list[float] = Field(..., min_length=1, description="Story heights from ground upward (m)")
-    col_size_m: float = Field(..., gt=0.1, description="Square RC column width/depth (m)")
+    description: str = Field(
+        ..., description="Engineering description and vulnerability context"
+    )
+    x_bays: list[float] = Field(
+        ..., min_length=1, description="Bay widths along global X axis (m)"
+    )
+    y_bays: list[float] = Field(
+        ..., min_length=1, description="Bay widths along global Y axis (m)"
+    )
+    story_heights: list[float] = Field(
+        ..., min_length=1, description="Story heights from ground upward (m)"
+    )
+    col_size_m: float = Field(
+        ..., gt=0.1, description="Square RC column width/depth (m)"
+    )
     beam_w_m: float = Field(..., gt=0.1, description="RC beam web width (m)")
     beam_h_m: float = Field(..., gt=0.1, description="RC beam total depth (m)")
     soft_story_factor: float = Field(
@@ -25,23 +35,37 @@ class BuildingSpec(BaseModel):
         le=2.0,
         description="Multiplier (<1.0 weakens ground-floor column stiffness and rebar for open-ground plazas)",
     )
-    floor_mass_per_node_t: float = Field(..., gt=0.0, description="Lumped seismic mass per upper floor node (tonnes)")
-    concrete_fc_kpa: float = Field(..., gt=1000.0, description="Concrete compressive strength f'c (kPa)")
-    rebar_fy_kpa: float = Field(..., gt=50000.0, description="Reinforcing steel yield strength fy (kPa)")
+    floor_mass_per_node_t: float = Field(
+        ..., gt=0.0, description="Lumped seismic mass per upper floor node (tonnes)"
+    )
+    concrete_fc_kpa: float = Field(
+        ..., gt=1000.0, description="Concrete compressive strength f'c (kPa)"
+    )
+    rebar_fy_kpa: float = Field(
+        ..., gt=50000.0, description="Reinforcing steel yield strength fy (kPa)"
+    )
 
 
 class BraceSpec(BaseModel):
     """Specification for a steel concentric bracing retrofit placed in a building bay."""
 
     story: int = Field(..., ge=1, description="1-indexed target story")
-    axis: Literal["X", "Y"] = Field(..., description="In-plane orientation axis of the braced bay")
-    bay_index: int = Field(..., ge=0, description="0-indexed bay index along the braced axis")
-    grid_line: int = Field(..., ge=0, description="0-indexed frame grid line along the perpendicular axis")
+    axis: Literal["X", "Y"] = Field(
+        ..., description="In-plane orientation axis of the braced bay"
+    )
+    bay_index: int = Field(
+        ..., ge=0, description="0-indexed bay index along the braced axis"
+    )
+    grid_line: int = Field(
+        ..., ge=0, description="0-indexed frame grid line along the perpendicular axis"
+    )
     pattern: Literal["X_BRACE", "DIAGONAL", "CHEVRON"] = Field(
         default="X_BRACE",
         description="Bracing configuration",
     )
-    area_cm2: float = Field(default=25.0, gt=0.0, description="Cross-sectional area per brace member (cm^2)")
+    area_cm2: float = Field(
+        default=25.0, gt=0.0, description="Cross-sectional area per brace member (cm^2)"
+    )
 
 
 class DamperSpec(BaseModel):
@@ -49,8 +73,12 @@ class DamperSpec(BaseModel):
 
     story: int = Field(..., ge=1, description="1-indexed target story")
     axis: Literal["X", "Y"] = Field(..., description="In-plane orientation axis")
-    bay_index: int = Field(..., ge=0, description="0-indexed bay index along the damped axis")
-    grid_line: int = Field(..., ge=0, description="0-indexed frame grid line along the perpendicular axis")
+    bay_index: int = Field(
+        ..., ge=0, description="0-indexed bay index along the damped axis"
+    )
+    grid_line: int = Field(
+        ..., ge=0, description="0-indexed frame grid line along the perpendicular axis"
+    )
     pattern: Literal["DIAGONAL", "CHEVRON"] = Field(
         default="DIAGONAL",
         description="Damper mounting configuration",
@@ -128,11 +156,17 @@ class GroundMotionSpec(BaseModel):
     """Synthetic non-stationary seismic ground motion specification."""
 
     id: str = Field(..., min_length=1, description="Ground motion identifier")
-    name: str = Field(..., min_length=1, description="Display name of the seismic scenario")
+    name: str = Field(
+        ..., min_length=1, description="Display name of the seismic scenario"
+    )
     pga_g: float = Field(..., gt=0.0, description="Peak ground acceleration in g")
     dt: float = Field(default=0.02, gt=0.0, description="Time step (s)")
-    duration_s: float = Field(default=8.0, gt=0.0, description="Total record duration (s)")
-    dominant_freq_hz: float = Field(..., gt=0.0, description="Dominant excitation frequency (Hz)")
+    duration_s: float = Field(
+        default=8.0, gt=0.0, description="Total record duration (s)"
+    )
+    dominant_freq_hz: float = Field(
+        ..., gt=0.0, description="Dominant excitation frequency (Hz)"
+    )
     seed: int = Field(..., description="Deterministic RNG seed")
 
 
@@ -165,3 +199,10 @@ class SimulationResult(BaseModel):
     embodied_carbon_kg_co2e: float = Field(default=0.0, ge=0.0)
     boq: dict[str, Any] = Field(default_factory=dict)
     telemetry: dict[str, Any] = Field(default_factory=dict)
+    site_class: str = Field(default="D")
+    aftershock_enabled: bool = Field(default=False)
+    mainshock_max_drift_pct: float = Field(default=0.0, ge=0.0)
+    residual_drift_pct: float = Field(default=0.0, ge=0.0)
+    aftershock_max_drift_pct: float = Field(default=0.0, ge=0.0)
+    sa_at_T1_g: float = Field(default=0.0, ge=0.0)
+    response_spectrum: dict[str, Any] = Field(default_factory=dict)

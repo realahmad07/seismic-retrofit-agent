@@ -23,7 +23,9 @@ def main() -> None:
         "PDF Dossier",
     ):
         assert expected in html, f"Missing UI control in index.html: {expected}"
-    print("[1] Swiss Daylight CAD HTML verified (Split Compare, Hysteresis, Pareto, Constraints, Export IFC4, PDF Dossier)")
+    print(
+        "[1] Swiss Daylight CAD HTML verified (Split Compare, Hysteresis, Pareto, Constraints, Export IFC4, PDF Dossier)"
+    )
 
     # 2. Run POST /api/simulate/quick with forbid_story1_braces=True
     r_quick = client.post(
@@ -46,9 +48,13 @@ def main() -> None:
     assert len(rt.get("scenarios", [])) == 4, f"Expected 4 Red-Team scenarios, got {rt}"
 
     win_id = qdata["best_passing_run_id"]
-    assert win_id is not None, "Expected a winning passing run under forbid_story1_braces=True"
+    assert (
+        win_id is not None
+    ), "Expected a winning passing run under forbid_story1_braces=True"
     win_run = next(r for r in runs if r["run_id"] == win_id)
-    assert all(b["story"] != 1 for b in win_run.get("braces", [])), "Story 1 braces must be forbidden"
+    assert all(
+        b["story"] != 1 for b in win_run.get("braces", [])
+    ), "Story 1 braces must be forbidden"
     assert (
         win_run["summary"].get("jacket_concrete_m3", 0) > 0
         or win_run["summary"].get("damper_count", 0) > 0
@@ -64,17 +70,27 @@ def main() -> None:
     assert r_ifc.status_code == 200, f"IFC4 export failed: {r_ifc.text}"
     assert r_ifc.content.startswith(b"ISO-10303-21;"), "Exported IFC lacks STEP header"
     assert len(r_ifc.content) > 2000
-    print(f"[3] GET /api/runs/{win_id}/export-ifc OK: {len(r_ifc.content)} bytes (ISO-10303-21)")
+    print(
+        f"[3] GET /api/runs/{win_id}/export-ifc OK: {len(r_ifc.content)} bytes (ISO-10303-21)"
+    )
 
     # 4. Verify GET /api/sessions/{session_id}/export-pdf
     r_pdf = client.get(f"/api/sessions/{session_id}/export-pdf?run_id={win_id}")
     assert r_pdf.status_code == 200, f"PDF dossier export failed: {r_pdf.text}"
     assert r_pdf.headers.get("content-type", "").startswith("application/pdf")
     assert r_pdf.content.startswith(b"%PDF-"), "Exported PDF lacks %PDF- header"
-    assert len(r_pdf.content) > 5120, f"Expected PDF > 5 KB, got {len(r_pdf.content)} bytes"
-    print(f"[4] GET /api/sessions/{session_id}/export-pdf OK: {len(r_pdf.content)} bytes (application/pdf)")
+    assert (
+        len(r_pdf.content) > 5120
+    ), f"Expected PDF > 5 KB, got {len(r_pdf.content)} bytes"
+    print(
+        f"[4] GET /api/sessions/{session_id}/export-pdf OK: {len(r_pdf.content)} bytes (application/pdf)"
+    )
 
     print("\nALL STEP 8 PRO WORKBENCH, IFC4 EXPORT & PDF DOSSIER ASSERTIONS PASSED")
+
+
+def test_step8() -> None:
+    main()
 
 
 if __name__ == "__main__":

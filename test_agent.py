@@ -42,16 +42,22 @@ def run_part_a_deterministic() -> None:
         generate_sample_ifc(ifc_path)
 
     session_id = f"part_a_{uuid4().hex[:8]}"
-    ctx = _MockToolContext(session=_MockSession(id=session_id), state={"session_id": session_id})
+    ctx = _MockToolContext(
+        session=_MockSession(id=session_id), state={"session_id": session_id}
+    )
 
     # Verify create_seismic_agent constructs without output_schema
     agent = create_seismic_agent()
-    assert agent.output_schema is None, "output_schema must remain None to keep ADK tool calling enabled"
+    assert (
+        agent.output_schema is None
+    ), "output_schema must remain None to keep ADK tool calling enabled"
 
     # 1. inspect_structure
     inspect_res = inspect_structure("ifc", ifc_path, "muzaffarabad_2005_z4", ctx)
     assert "error" not in inspect_res, f"inspect_structure failed: {inspect_res}"
-    assert len(json.dumps(inspect_res)) < 2048, "inspect_structure payload exceeded 2 KB token guardrail"
+    assert (
+        len(json.dumps(inspect_res)) < 2048
+    ), "inspect_structure payload exceeded 2 KB token guardrail"
     print(
         f"[1] inspect_structure: bays=({len(inspect_res['x_bays_m'])}x{len(inspect_res['y_bays_m'])}), "
         f"stories={len(inspect_res['story_heights_m'])}, soft_story={inspect_res['soft_story_factor']}"
@@ -60,7 +66,9 @@ def run_part_a_deterministic() -> None:
     # 2. run_baseline_simulation
     base_res = run_baseline_simulation(ctx)
     assert "error" not in base_res, f"run_baseline_simulation failed: {base_res}"
-    assert len(json.dumps(base_res)) < 2048, "run_baseline_simulation payload exceeded 2 KB token guardrail"
+    assert (
+        len(json.dumps(base_res)) < 2048
+    ), "run_baseline_simulation payload exceeded 2 KB token guardrail"
     assert base_res["converged"] is True and base_res["passes_code"] is False
     print(
         f"[2] run_baseline_simulation ({base_res['run_id']}): "
@@ -70,7 +78,16 @@ def run_part_a_deterministic() -> None:
 
     # 3. Bounds validation test (must return structured error, not raise)
     bad_braces = json.dumps(
-        [{"story": 99, "axis": "X", "bay_index": 0, "grid_line": 0, "pattern": "X_BRACE", "area_cm2": 30.0}]
+        [
+            {
+                "story": 99,
+                "axis": "X",
+                "bay_index": 0,
+                "grid_line": 0,
+                "pattern": "X_BRACE",
+                "area_cm2": 30.0,
+            }
+        ]
     )
     bad_res = test_retrofit_design(bad_braces, "Invalid story bounds check", ctx)
     assert "error" in bad_res and "valid_bounds" in bad_res
@@ -78,8 +95,22 @@ def run_part_a_deterministic() -> None:
     # 4. Iteration 1: Story 1 symmetric X-braces (area 30 cm^2) -> triggers Story 2 hinge migration
     iter1_braces = json.dumps(
         [
-            {"story": 1, "axis": "X", "bay_index": 0, "grid_line": 0, "pattern": "X_BRACE", "area_cm2": 30.0},
-            {"story": 1, "axis": "X", "bay_index": 0, "grid_line": 1, "pattern": "X_BRACE", "area_cm2": 30.0},
+            {
+                "story": 1,
+                "axis": "X",
+                "bay_index": 0,
+                "grid_line": 0,
+                "pattern": "X_BRACE",
+                "area_cm2": 30.0,
+            },
+            {
+                "story": 1,
+                "axis": "X",
+                "bay_index": 0,
+                "grid_line": 1,
+                "pattern": "X_BRACE",
+                "area_cm2": 30.0,
+            },
         ]
     )
     iter1_res = test_retrofit_design(
@@ -88,8 +119,12 @@ def run_part_a_deterministic() -> None:
         ctx,
     )
     assert "error" not in iter1_res, f"Iteration 1 failed: {iter1_res}"
-    assert len(json.dumps(iter1_res)) < 2048, "test_retrofit_design payload exceeded 2 KB token guardrail"
-    assert iter1_res["hinge_migration_warning"] is True, "Expected hinge migration warning on unbraced upper stories"
+    assert (
+        len(json.dumps(iter1_res)) < 2048
+    ), "test_retrofit_design payload exceeded 2 KB token guardrail"
+    assert (
+        iter1_res["hinge_migration_warning"] is True
+    ), "Expected hinge migration warning on unbraced upper stories"
     print(
         f"[3] test_retrofit_design iter 1 ({iter1_res['run_id']}): "
         f"drift={iter1_res['max_drift_pct']:.2f}%, migration_warning={iter1_res['hinge_migration_warning']}, "
@@ -99,7 +134,14 @@ def run_part_a_deterministic() -> None:
     # 5. Iteration 2: Multi-story continuous DIAGONAL braces (Stories 1..3, area 25 cm^2)
     iter2_braces = json.dumps(
         [
-            {"story": s, "axis": "X", "bay_index": 0, "grid_line": g, "pattern": "DIAGONAL", "area_cm2": 25.0}
+            {
+                "story": s,
+                "axis": "X",
+                "bay_index": 0,
+                "grid_line": g,
+                "pattern": "DIAGONAL",
+                "area_cm2": 25.0,
+            }
             for s in (1, 2, 3)
             for g in (0, 1)
         ]
@@ -110,7 +152,9 @@ def run_part_a_deterministic() -> None:
         ctx,
     )
     assert "error" not in iter2_res, f"Iteration 2 failed: {iter2_res}"
-    assert len(json.dumps(iter2_res)) < 2048, "test_retrofit_design payload exceeded 2 KB token guardrail"
+    assert (
+        len(json.dumps(iter2_res)) < 2048
+    ), "test_retrofit_design payload exceeded 2 KB token guardrail"
     assert iter2_res["passes_code"] is True and iter2_res["max_drift_pct"] <= 2.0
     print(
         f"[4] test_retrofit_design iter 2 ({iter2_res['run_id']}): "
@@ -121,7 +165,14 @@ def run_part_a_deterministic() -> None:
     # 6. Iteration 3: Cost-optimized multi-story DIAGONAL braces (area 18 cm^2)
     iter3_braces = json.dumps(
         [
-            {"story": s, "axis": "X", "bay_index": 0, "grid_line": g, "pattern": "DIAGONAL", "area_cm2": 18.0}
+            {
+                "story": s,
+                "axis": "X",
+                "bay_index": 0,
+                "grid_line": g,
+                "pattern": "DIAGONAL",
+                "area_cm2": 18.0,
+            }
             for s in (1, 2, 3)
             for g in (0, 1)
         ]
@@ -132,7 +183,9 @@ def run_part_a_deterministic() -> None:
         ctx,
     )
     assert "error" not in iter3_res, f"Iteration 3 failed: {iter3_res}"
-    assert len(json.dumps(iter3_res)) < 2048, "test_retrofit_design payload exceeded 2 KB token guardrail"
+    assert (
+        len(json.dumps(iter3_res)) < 2048
+    ), "test_retrofit_design payload exceeded 2 KB token guardrail"
     print(
         f"[5] test_retrofit_design iter 3 ({iter3_res['run_id']}): "
         f"drift={iter3_res['max_drift_pct']:.2f}%, migration_warning={iter3_res['hinge_migration_warning']}, "
@@ -157,7 +210,9 @@ def run_part_a_deterministic() -> None:
         frames = stored["telemetry"]["frames"]
         assert len(frames) > 100, f"Expected > 100 Three.js frames, got {len(frames)}"
 
-    print("PART A PASSED: All 4 ADK tools, RunStore telemetry (>100 frames), and <2KB token guardrails verified.\n")
+    print(
+        "PART A PASSED: All 4 ADK tools, RunStore telemetry (>100 frames), and <2KB token guardrails verified.\n"
+    )
 
 
 async def run_part_b_live() -> None:
@@ -192,7 +247,9 @@ async def run_part_b_live() -> None:
             print("\n--- Final Verified Engineering Report ---")
             print(ev["text"])
 
-    assert best_run_id is not None, "Live agent did not discover any passing BCP-2021 retrofit"
+    assert (
+        best_run_id is not None
+    ), "Live agent did not discover any passing BCP-2021 retrofit"
     passing_runs = [r for r in runs_summary if r["summary"].get("passes_code") is True]
     assert passing_runs, "Expected at least one passing BCP-2021 run"
     assert any(r["summary"]["max_drift_pct"] <= 2.0 for r in passing_runs)

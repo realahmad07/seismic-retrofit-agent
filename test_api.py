@@ -73,7 +73,9 @@ def main() -> None:
             "ground_motion_id": "muzaffarabad_2005_z4",
         },
     )
-    assert r_quick.status_code == 200, f"POST /api/simulate/quick failed: {r_quick.text}"
+    assert (
+        r_quick.status_code == 200
+    ), f"POST /api/simulate/quick failed: {r_quick.text}"
     qdata = r_quick.json()
     base_id = qdata["baseline_run_id"]
     ret_id = qdata["retrofit_run_id"]
@@ -93,7 +95,9 @@ def main() -> None:
     assert base_run_payload.status_code == 200
     base_data = base_run_payload.json()
     assert len(base_data["telemetry"]["frames"]) > 100
-    assert sum(1 for m in base_data["telemetry"]["members"] if m["kind"] == "brace") == 0
+    assert (
+        sum(1 for m in base_data["telemetry"]["members"] if m["kind"] == "brace") == 0
+    )
 
     ret_run_payload = client.get(f"/api/runs/{ret_id}")
     assert ret_run_payload.status_code == 200
@@ -103,9 +107,13 @@ def main() -> None:
     ret_nodes = {n["id"] for n in ret_data["telemetry"]["nodes"]}
     ret_braces = [m for m in ret_data["telemetry"]["members"] if m["kind"] == "brace"]
     brace_count = len(ret_braces)
-    assert brace_count > 0, f"Expected kind=='brace' members in retrofitted telemetry, got {brace_count}"
+    assert (
+        brace_count > 0
+    ), f"Expected kind=='brace' members in retrofitted telemetry, got {brace_count}"
     assert all(b["i"] in ret_nodes and b["j"] in ret_nodes for b in ret_braces)
-    print(f"[5] GET /api/runs/{ret_id} OK: {len(frames)} Three.js frames, {brace_count} steel braces verified")
+    print(
+        f"[5] GET /api/runs/{ret_id} OK: {len(frames)} Three.js frames, {brace_count} steel braces verified"
+    )
 
     # 6. SQLite session persistence check (API + fresh RunStore reload from disk)
     r_sess = client.get("/api/sessions")
@@ -115,7 +123,10 @@ def main() -> None:
 
     r_detail = client.get(f"/api/sessions/{qdata['session_id']}")
     assert r_detail.status_code == 200
-    assert len(r_detail.json()["runs"]) >= 2
+    detail_json = r_detail.json()
+    assert len(detail_json["runs"]) >= 2
+    assert detail_json.get("pareto") and detail_json["pareto"].get("winners")
+    assert any(r.get("dampers") or r.get("jackets") for r in detail_json["runs"])
 
     reloaded_store = RunStore("data/seismicguard.db")
     assert reloaded_store.get_run(base_id) is not None
@@ -128,6 +139,10 @@ def main() -> None:
     # Clean up temporary upload created by this test
     uploaded_path.unlink(missing_ok=True)
     print("\nALL STEP 5 FASTAPI, SQLITE, AND 3D TELEMETRY ASSERTIONS PASSED")
+
+
+def test_api() -> None:
+    main()
 
 
 if __name__ == "__main__":

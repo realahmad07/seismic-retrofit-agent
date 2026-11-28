@@ -45,8 +45,7 @@ class RunStore:
     def _init_schema(self) -> None:
         with self._lock:
             cur = self._conn.cursor()
-            cur.execute(
-                """
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL,
@@ -57,12 +56,11 @@ class RunStore:
                     best_drift_pct REAL,
                     best_cost_usd REAL,
                     passes_code INTEGER NOT NULL DEFAULT 0,
-                    run_count INTEGER NOT NULL DEFAULT 0
+                    run_count INTEGER NOT NULL DEFAULT 0,
+                    fragility_json TEXT
                 )
-                """
-            )
-            cur.execute(
-                """
+                """)
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
@@ -80,9 +78,15 @@ class RunStore:
                     telemetry_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )
-                """
-            )
+                """)
             # Safe schema migration for existing SQLite databases
+            existing_session_cols = {
+                row["name"]
+                for row in cur.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "fragility_json" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN fragility_json TEXT")
+
             existing_cols = {
                 row["name"] for row in cur.execute("PRAGMA table_info(runs)").fetchall()
             }
@@ -111,12 +115,28 @@ class RunStore:
             "building_spec": json.loads(row["building_spec_json"]),
             "ground_motion_id": row["ground_motion_id"],
             "braces": json.loads(row["braces_json"]),
-            "dampers": json.loads(row["dampers_json"]) if "dampers_json" in keys and row["dampers_json"] else [],
-            "jackets": json.loads(row["jackets_json"]) if "jackets_json" in keys and row["jackets_json"] else [],
-            "source_ifc_path": row["source_ifc_path"] if "source_ifc_path" in keys else None,
-            "boq": json.loads(row["boq_json"]) if "boq_json" in keys and row["boq_json"] else {},
+            "dampers": (
+                json.loads(row["dampers_json"])
+                if "dampers_json" in keys and row["dampers_json"]
+                else []
+            ),
+            "jackets": (
+                json.loads(row["jackets_json"])
+                if "jackets_json" in keys and row["jackets_json"]
+                else []
+            ),
+            "source_ifc_path": (
+                row["source_ifc_path"] if "source_ifc_path" in keys else None
+            ),
+            "boq": (
+                json.loads(row["boq_json"])
+                if "boq_json" in keys and row["boq_json"]
+                else {}
+            ),
             "red_team_report": (
-                json.loads(row["red_team_json"]) if "red_team_json" in keys and row["red_team_json"] else None
+                json.loads(row["red_team_json"])
+                if "red_team_json" in keys and row["red_team_json"]
+                else None
             ),
             "summary": json.loads(row["summary_json"]),
             "telemetry": json.loads(row["telemetry_json"]),
@@ -124,7 +144,9 @@ class RunStore:
 
     def _load_existing_runs(self) -> None:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM runs ORDER BY iteration ASC").fetchall()
+            rows = self._conn.execute(
+                "SELECT * FROM runs ORDER BY iteration ASC"
+            ).fetchall()
             for row in rows:
                 record = self._row_to_run(row)
                 self.runs[record["run_id"]] = record
@@ -203,7 +225,11 @@ class RunStore:
                     json.dumps(jackets_list),
                     source_ifc_path,
                     json.dumps(boq_dict),
-                    json.dumps(red_team_report) if red_team_report is not None else None,
+                    (
+                        json.dumps(red_team_report)
+                        if red_team_report is not None
+                        else None
+                    ),
                     json.dumps(summary),
                     json.dumps(telemetry),
                     now,
@@ -217,12 +243,19 @@ class RunStore:
                 key=lambda r: float(r["summary"].get("max_drift_pct", float("inf"))),
             )
             chosen = best or fallback_run
-            archetype_id = str(building_spec.get("id") or building_spec.get("name") or "custom")
+            archetype_id = str(
+                building_spec.get("id") or building_spec.get("name") or "custom"
+            )
 
             existing = self._conn.execute(
-                "SELECT created_at FROM sessions WHERE session_id = ?", (session_id,)
+                "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
             ).fetchone()
             created_at = existing["created_at"] if existing else now
+            fragility_json = (
+                existing["fragility_json"]
+                if existing and "fragility_json" in existing.keys()
+                else None
+            )
 
             best_drift = float(chosen["summary"].get("max_drift_pct", 0.0))
             best_cost = float(chosen["summary"].get("estimated_retrofit_cost_usd", 0.0))
@@ -232,8 +265,8 @@ class RunStore:
                 """
                 INSERT OR REPLACE INTO sessions (
                     session_id, created_at, updated_at, archetype_id, ground_motion_id,
-                    best_run_id, best_drift_pct, best_cost_usd, passes_code, run_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    best_run_id, best_drift_pct, best_cost_usd, passes_code, run_count, fragility_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -246,6 +279,7 @@ class RunStore:
                     best_cost,
                     passes_code,
                     len(session_runs),
+                    fragility_json,
                 ),
             )
             self._conn.commit()
@@ -287,7 +321,9 @@ class RunStore:
             cached = self.runs.get(run_id)
             if cached is not None:
                 return cached
-            row = self._conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            row = self._conn.execute(
+                "SELECT * FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
             if row is None:
                 return None
             record = self._row_to_run(row)
@@ -327,6 +363,54 @@ class RunStore:
                 int(r["iteration"]),
             ),
         )
+
+    def save_session_fragility(
+        self, session_id: str, fragility_data: dict[str, Any]
+    ) -> None:
+        """Persist fragility analysis JSON in SQLite sessions table and mirror economics to Firestore."""
+        with self._lock:
+            now = _utc_now_iso()
+            cur = self._conn.execute(
+                "UPDATE sessions SET fragility_json = ?, updated_at = ? WHERE session_id = ?",
+                (json.dumps(fragility_data), now, session_id),
+            )
+            if cur.rowcount == 0:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO sessions (
+                        session_id, created_at, updated_at, archetype_id, ground_motion_id, fragility_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (session_id, now, now, "custom", "unknown", json.dumps(fragility_data)),
+                )
+            self._conn.commit()
+            if self._firestore_client is not None:
+                try:
+                    summary_doc = {
+                        "session_id": session_id,
+                        "updated_at": now,
+                        "fragility_economics": fragility_data.get("economics", {}),
+                        "economics": fragility_data.get("economics", {}),
+                    }
+                    self._firestore_client.collection("seismic_sessions").document(
+                        session_id
+                    ).set(summary_doc, merge=True)
+                except Exception:
+                    pass
+
+    def get_session_fragility(self, session_id: str) -> dict[str, Any] | None:
+        """Fetch persisted fragility analysis JSON for session_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT fragility_json FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None and row["fragility_json"] is not None:
+                try:
+                    return json.loads(row["fragility_json"])
+                except Exception:
+                    return None
+            return None
 
     def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         """List persisted past audit sessions from SQLite ordered by most recent first."""

@@ -90,7 +90,9 @@ def run_smoke_test() -> None:
         u2 = abs(ops.nodeDisp(5, 1))
         max_roof_disp = max(max_roof_disp, u2)
         max_story1_drift = max(max_story1_drift, u1 / h)
-        max_story2_drift = max(max_story2_drift, abs(ops.nodeDisp(5, 1) - ops.nodeDisp(3, 1)) / h)
+        max_story2_drift = max(
+            max_story2_drift, abs(ops.nodeDisp(5, 1) - ops.nodeDisp(3, 1)) / h
+        )
 
     print("OpenSeesPy Smoke Test PASSED")
     print(f"  Fundamental Period T1 : {T1:.3f} s")

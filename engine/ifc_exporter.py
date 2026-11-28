@@ -23,7 +23,9 @@ import numpy as np
 from engine.schemas import BuildingSpec, RetrofitPlan, SimulationResult
 
 
-def _orthonormal_matrix(p1: tuple[float, float, float], p2: tuple[float, float, float]) -> tuple[np.ndarray, float]:
+def _orthonormal_matrix(
+    p1: tuple[float, float, float], p2: tuple[float, float, float]
+) -> tuple[np.ndarray, float]:
     """Return a 4x4 placement matrix with origin at p1, local +Z along (p2-p1), and exact segment length."""
     v1 = np.asarray(p1, dtype=float)
     v2 = np.asarray(p2, dtype=float)
@@ -32,7 +34,9 @@ def _orthonormal_matrix(p1: tuple[float, float, float], p2: tuple[float, float, 
     if length < 1e-6:
         raise ValueError("Zero-length retrofit member cannot be exported to IFC.")
     z_axis = diff / length
-    ref = np.array([0.0, 0.0, 1.0]) if abs(z_axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    ref = (
+        np.array([0.0, 0.0, 1.0]) if abs(z_axis[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    )
     x_axis = np.cross(ref, z_axis)
     x_axis /= np.linalg.norm(x_axis)
     y_axis = np.cross(z_axis, x_axis)
@@ -49,8 +53,12 @@ def _orthonormal_matrix(p1: tuple[float, float, float], p2: tuple[float, float, 
 def _build_base_ifc_from_spec(spec: BuildingSpec) -> ifcopenshell.file:
     """Create a valid base IFC4 structural frame model matching BuildingSpec."""
     model = ifcopenshell.api.project.create_file(version="IFC4")
-    project = ifcopenshell.api.root.create_entity(model, ifc_class="IfcProject", name=spec.id or spec.name)
-    ifcopenshell.api.unit.assign_unit(model, length={"is_metric": True, "raw": "METERS"})
+    project = ifcopenshell.api.root.create_entity(
+        model, ifc_class="IfcProject", name=spec.id or spec.name
+    )
+    ifcopenshell.api.unit.assign_unit(
+        model, length={"is_metric": True, "raw": "METERS"}
+    )
 
     model_ctx = ifcopenshell.api.context.add_context(model, context_type="Model")
     body_ctx = ifcopenshell.api.context.add_context(
@@ -61,10 +69,18 @@ def _build_base_ifc_from_spec(spec: BuildingSpec) -> ifcopenshell.file:
         parent=model_ctx,
     )
 
-    site = ifcopenshell.api.root.create_entity(model, ifc_class="IfcSite", name="SeismicGuard Site")
-    building = ifcopenshell.api.root.create_entity(model, ifc_class="IfcBuilding", name=spec.name)
-    ifcopenshell.api.aggregate.assign_object(model, products=[site], relating_object=project)
-    ifcopenshell.api.aggregate.assign_object(model, products=[building], relating_object=site)
+    site = ifcopenshell.api.root.create_entity(
+        model, ifc_class="IfcSite", name="SeismicGuard Site"
+    )
+    building = ifcopenshell.api.root.create_entity(
+        model, ifc_class="IfcBuilding", name=spec.name
+    )
+    ifcopenshell.api.aggregate.assign_object(
+        model, products=[site], relating_object=project
+    )
+    ifcopenshell.api.aggregate.assign_object(
+        model, products=[building], relating_object=site
+    )
 
     xs = [0.0]
     for dx in spec.x_bays:
@@ -78,34 +94,56 @@ def _build_base_ifc_from_spec(spec: BuildingSpec) -> ifcopenshell.file:
 
     for s_idx, h in enumerate(spec.story_heights, start=1):
         elev = zs[s_idx - 1]
-        storey = ifcopenshell.api.root.create_entity(model, ifc_class="IfcBuildingStorey", name=f"Storey_{s_idx}")
+        storey = ifcopenshell.api.root.create_entity(
+            model, ifc_class="IfcBuildingStorey", name=f"Storey_{s_idx}"
+        )
         storey.Elevation = float(elev)
-        ifcopenshell.api.aggregate.assign_object(model, products=[storey], relating_object=building)
+        ifcopenshell.api.aggregate.assign_object(
+            model, products=[storey], relating_object=building
+        )
         mat_st = np.eye(4, dtype=float)
         mat_st[2, 3] = elev
-        ifcopenshell.api.geometry.edit_object_placement(model, product=storey, matrix=mat_st, is_si=True)
+        ifcopenshell.api.geometry.edit_object_placement(
+            model, product=storey, matrix=mat_st, is_si=True
+        )
 
         for iy, y in enumerate(ys):
             for ix, x in enumerate(xs):
-                col = ifcopenshell.api.root.create_entity(model, ifc_class="IfcColumn", name=f"Col_S{s_idx}_X{ix}_Y{iy}")
-                prof = model.createIfcRectangleProfileDef("AREA", "RC_Col", None, spec.col_size_m, spec.col_size_m)
+                col = ifcopenshell.api.root.create_entity(
+                    model, ifc_class="IfcColumn", name=f"Col_S{s_idx}_X{ix}_Y{iy}"
+                )
+                prof = model.createIfcRectangleProfileDef(
+                    "AREA", "RC_Col", None, spec.col_size_m, spec.col_size_m
+                )
                 pos = model.createIfcAxis2Placement3D(
                     model.createIfcCartesianPoint((0.0, 0.0, 0.0)),
                     model.createIfcDirection((0.0, 0.0, 1.0)),
                     model.createIfcDirection((1.0, 0.0, 0.0)),
                 )
-                solid = model.createIfcExtrudedAreaSolid(prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), float(h))
-                rep = model.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
-                col.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
-                ifcopenshell.api.spatial.assign_container(model, products=[col], relating_structure=storey)
+                solid = model.createIfcExtrudedAreaSolid(
+                    prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), float(h)
+                )
+                rep = model.createIfcShapeRepresentation(
+                    body_ctx, "Body", "SweptSolid", [solid]
+                )
+                col.Representation = model.createIfcProductDefinitionShape(
+                    None, None, [rep]
+                )
+                ifcopenshell.api.spatial.assign_container(
+                    model, products=[col], relating_structure=storey
+                )
                 mat_c = np.eye(4, dtype=float)
                 mat_c[:3, 3] = [x, y, elev]
-                ifcopenshell.api.geometry.edit_object_placement(model, product=col, matrix=mat_c, is_si=True)
+                ifcopenshell.api.geometry.edit_object_placement(
+                    model, product=col, matrix=mat_c, is_si=True
+                )
 
     return model
 
 
-def _get_or_create_body_context(model: ifcopenshell.file) -> ifcopenshell.entity_instance:
+def _get_or_create_body_context(
+    model: ifcopenshell.file,
+) -> ifcopenshell.entity_instance:
     for ctx in model.by_type("IfcGeometricRepresentationSubContext"):
         if ctx.ContextIdentifier == "Body":
             return ctx
@@ -197,7 +235,16 @@ def export_retrofitted_ifc(
     added_brace_members = 0
     for b_idx, brace in enumerate(retrofit_plan.braces):
         storey = _storey_for(brace.story)
-        segments = _bay_endpoints(xs, ys, zs, brace.story, brace.axis, brace.bay_index, brace.grid_line, brace.pattern)
+        segments = _bay_endpoints(
+            xs,
+            ys,
+            zs,
+            brace.story,
+            brace.axis,
+            brace.bay_index,
+            brace.grid_line,
+            brace.pattern,
+        )
         for seg_idx, (p1, p2) in enumerate(segments):
             mat, length_m = _orthonormal_matrix(p1, p2)
             member = ifcopenshell.api.root.create_entity(
@@ -207,21 +254,36 @@ def export_retrofitted_ifc(
                 name=f"SeismicGuard_Brace_S{brace.story}_{b_idx}_{seg_idx}",
             )
             side = max(0.08, math.sqrt(brace.area_cm2 * 1e-4) * 2.0) * inv_scale
-            prof = model.createIfcRectangleProfileDef("AREA", f"SteelBrace_{brace.area_cm2:g}cm2", None, side, side)
+            prof = model.createIfcRectangleProfileDef(
+                "AREA", f"SteelBrace_{brace.area_cm2:g}cm2", None, side, side
+            )
             pos = model.createIfcAxis2Placement3D(
                 model.createIfcCartesianPoint((0.0, 0.0, 0.0)),
                 model.createIfcDirection((0.0, 0.0, 1.0)),
                 model.createIfcDirection((1.0, 0.0, 0.0)),
             )
             solid = model.createIfcExtrudedAreaSolid(
-                prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), length_m * inv_scale
+                prof,
+                pos,
+                model.createIfcDirection((0.0, 0.0, 1.0)),
+                length_m * inv_scale,
             )
-            rep = model.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
-            member.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
-            ifcopenshell.api.spatial.assign_container(model, products=[member], relating_structure=storey)
-            ifcopenshell.api.geometry.edit_object_placement(model, product=member, matrix=mat, is_si=True)
+            rep = model.createIfcShapeRepresentation(
+                body_ctx, "Body", "SweptSolid", [solid]
+            )
+            member.Representation = model.createIfcProductDefinitionShape(
+                None, None, [rep]
+            )
+            ifcopenshell.api.spatial.assign_container(
+                model, products=[member], relating_structure=storey
+            )
+            ifcopenshell.api.geometry.edit_object_placement(
+                model, product=member, matrix=mat, is_si=True
+            )
 
-            el_pset = ifcopenshell.api.pset.add_pset(model, product=member, name="Pset_SeismicGuardElement")
+            el_pset = ifcopenshell.api.pset.add_pset(
+                model, product=member, name="Pset_SeismicGuardElement"
+            )
             ifcopenshell.api.pset.edit_pset(
                 model,
                 pset=el_pset,
@@ -238,7 +300,16 @@ def export_retrofitted_ifc(
     added_damper_members = 0
     for d_idx, damper in enumerate(retrofit_plan.dampers):
         storey = _storey_for(damper.story)
-        segments = _bay_endpoints(xs, ys, zs, damper.story, damper.axis, damper.bay_index, damper.grid_line, damper.pattern)
+        segments = _bay_endpoints(
+            xs,
+            ys,
+            zs,
+            damper.story,
+            damper.axis,
+            damper.bay_index,
+            damper.grid_line,
+            damper.pattern,
+        )
         for seg_idx, (p1, p2) in enumerate(segments):
             mat, length_m = _orthonormal_matrix(p1, p2)
             member = ifcopenshell.api.root.create_entity(
@@ -248,21 +319,36 @@ def export_retrofitted_ifc(
                 name=f"SeismicGuard_Damper_S{damper.story}_{d_idx}_{seg_idx}",
             )
             member.ObjectType = "VISCOUS_DAMPER"
-            prof = model.createIfcCircleProfileDef("AREA", "ViscousDamperCylinder", None, 0.09 * inv_scale)
+            prof = model.createIfcCircleProfileDef(
+                "AREA", "ViscousDamperCylinder", None, 0.09 * inv_scale
+            )
             pos = model.createIfcAxis2Placement3D(
                 model.createIfcCartesianPoint((0.0, 0.0, 0.0)),
                 model.createIfcDirection((0.0, 0.0, 1.0)),
                 model.createIfcDirection((1.0, 0.0, 0.0)),
             )
             solid = model.createIfcExtrudedAreaSolid(
-                prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), length_m * inv_scale
+                prof,
+                pos,
+                model.createIfcDirection((0.0, 0.0, 1.0)),
+                length_m * inv_scale,
             )
-            rep = model.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
-            member.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
-            ifcopenshell.api.spatial.assign_container(model, products=[member], relating_structure=storey)
-            ifcopenshell.api.geometry.edit_object_placement(model, product=member, matrix=mat, is_si=True)
+            rep = model.createIfcShapeRepresentation(
+                body_ctx, "Body", "SweptSolid", [solid]
+            )
+            member.Representation = model.createIfcProductDefinitionShape(
+                None, None, [rep]
+            )
+            ifcopenshell.api.spatial.assign_container(
+                model, products=[member], relating_structure=storey
+            )
+            ifcopenshell.api.geometry.edit_object_placement(
+                model, product=member, matrix=mat, is_si=True
+            )
 
-            el_pset = ifcopenshell.api.pset.add_pset(model, product=member, name="Pset_SeismicGuardElement")
+            el_pset = ifcopenshell.api.pset.add_pset(
+                model, product=member, name="Pset_SeismicGuardElement"
+            )
             ifcopenshell.api.pset.edit_pset(
                 model,
                 pset=el_pset,
@@ -290,21 +376,31 @@ def export_retrofitted_ifc(
             if nearest_story not in jackets_by_story:
                 continue
             jspec = jackets_by_story[nearest_story]
-            new_dim = (building_spec.col_size_m + 2.0 * jspec.added_thickness_m) * inv_scale
+            new_dim = (
+                building_spec.col_size_m + 2.0 * jspec.added_thickness_m
+            ) * inv_scale
             h_col = building_spec.story_heights[nearest_story - 1] * inv_scale
 
             if col.Representation is not None:
                 replaced_reps.append(col.Representation)
 
-            prof = model.createIfcRectangleProfileDef("AREA", f"RC_Jacket_S{nearest_story}", None, new_dim, new_dim)
+            prof = model.createIfcRectangleProfileDef(
+                "AREA", f"RC_Jacket_S{nearest_story}", None, new_dim, new_dim
+            )
             pos = model.createIfcAxis2Placement3D(
                 model.createIfcCartesianPoint((0.0, 0.0, 0.0)),
                 model.createIfcDirection((0.0, 0.0, 1.0)),
                 model.createIfcDirection((1.0, 0.0, 0.0)),
             )
-            solid = model.createIfcExtrudedAreaSolid(prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), h_col)
-            rep = model.createIfcShapeRepresentation(body_ctx, "Body", "SweptSolid", [solid])
-            col.Representation = model.createIfcProductDefinitionShape(None, None, [rep])
+            solid = model.createIfcExtrudedAreaSolid(
+                prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), h_col
+            )
+            rep = model.createIfcShapeRepresentation(
+                body_ctx, "Body", "SweptSolid", [solid]
+            )
+            col.Representation = model.createIfcProductDefinitionShape(
+                None, None, [rep]
+            )
             jacketed_columns += 1
 
         seen_rep_ids: set[int] = set()
@@ -317,9 +413,13 @@ def export_retrofitted_ifc(
 
     # 4. Attach Pset_SeismicGuardRetrofit summary to IfcBuilding
     if building is not None:
-        ret_pset = ifcopenshell.api.pset.add_pset(model, product=building, name="Pset_SeismicGuardRetrofit")
+        ret_pset = ifcopenshell.api.pset.add_pset(
+            model, product=building, name="Pset_SeismicGuardRetrofit"
+        )
         jacketed_stories_str = (
-            ",".join(str(s) for s in sorted(jackets_by_story.keys())) if jackets_by_story else "none"
+            ",".join(str(s) for s in sorted(jackets_by_story.keys()))
+            if jackets_by_story
+            else "none"
         )
         ifcopenshell.api.pset.edit_pset(
             model,

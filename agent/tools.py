@@ -10,7 +10,7 @@ from google.adk.tools import ToolContext
 from pydantic import ValidationError
 
 from agent.store import run_store
-from engine.archetypes import get_archetype, get_ground_motion
+from engine.archetypes import SITE_CLASSES, get_archetype, get_ground_motion
 from engine.ifc_parser import parse_ifc_to_building_spec
 from engine.schemas import (
     BraceSpec,
@@ -89,7 +89,9 @@ def _detect_hinge_migration(
     base_story_drifts = baseline.get("story_drifts_pct") or {}
     for story, drift_val in res.story_drifts_pct.items():
         if story >= 2 and story not in protected_stories:
-            base_s = float(base_story_drifts.get(story, base_story_drifts.get(str(story), 0.0)))
+            base_s = float(
+                base_story_drifts.get(story, base_story_drifts.get(str(story), 0.0))
+            )
             if drift_val > 1.5 or (base_s > 0.0 and drift_val > 1.4 * base_s):
                 return True
     return False
@@ -131,6 +133,10 @@ def compute_pareto_frontier(session_id: str) -> dict[str, Any]:
                 "iteration": int(r["iteration"]),
                 "label": r["label"],
                 "max_drift_pct": drift_pct,
+                "site_class": str(s.get("site_class", "D")),
+                "aftershock_enabled": bool(s.get("aftershock_enabled", False)),
+                "residual_drift_pct": float(s.get("residual_drift_pct", 0.0)),
+                "sa_at_T1_g": float(s.get("sa_at_T1_g", 0.0)),
                 "total_cost_usd": cost_usd,
                 "embodied_carbon_kg_co2e": carbon_kg,
                 "peak_base_shear_kn": float(s.get("peak_base_shear_kn", 0.0)),
@@ -142,7 +148,11 @@ def compute_pareto_frontier(session_id: str) -> dict[str, Any]:
             }
         )
 
-    passing = [item for item in all_runs_compact if item["passes_code"] and item["iteration"] > 0]
+    passing = [
+        item
+        for item in all_runs_compact
+        if item["passes_code"] and item["iteration"] > 0
+    ]
     for candidate in passing:
         dominated = False
         for other in passing:
@@ -150,12 +160,14 @@ def compute_pareto_frontier(session_id: str) -> dict[str, Any]:
                 continue
             no_worse = (
                 other["total_cost_usd"] <= candidate["total_cost_usd"]
-                and other["embodied_carbon_kg_co2e"] <= candidate["embodied_carbon_kg_co2e"]
+                and other["embodied_carbon_kg_co2e"]
+                <= candidate["embodied_carbon_kg_co2e"]
                 and other["max_drift_pct"] <= candidate["max_drift_pct"]
             )
             strictly_better = (
                 other["total_cost_usd"] < candidate["total_cost_usd"]
-                or other["embodied_carbon_kg_co2e"] < candidate["embodied_carbon_kg_co2e"]
+                or other["embodied_carbon_kg_co2e"]
+                < candidate["embodied_carbon_kg_co2e"]
                 or other["max_drift_pct"] < candidate["max_drift_pct"]
             )
             if no_worse and strictly_better:
@@ -166,16 +178,31 @@ def compute_pareto_frontier(session_id: str) -> dict[str, Any]:
     rt_certified = [item for item in passing if item["red_team_passed"] is True]
     winners = {
         "lowest_cost_run_id": (
-            min(passing, key=lambda x: (x["total_cost_usd"], x["max_drift_pct"]))["run_id"] if passing else None
+            min(passing, key=lambda x: (x["total_cost_usd"], x["max_drift_pct"]))[
+                "run_id"
+            ]
+            if passing
+            else None
         ),
         "lowest_carbon_run_id": (
-            min(passing, key=lambda x: (x["embodied_carbon_kg_co2e"], x["max_drift_pct"]))["run_id"] if passing else None
+            min(
+                passing,
+                key=lambda x: (x["embodied_carbon_kg_co2e"], x["max_drift_pct"]),
+            )["run_id"]
+            if passing
+            else None
         ),
         "safest_drift_run_id": (
-            min(passing, key=lambda x: (x["max_drift_pct"], x["total_cost_usd"]))["run_id"] if passing else None
+            min(passing, key=lambda x: (x["max_drift_pct"], x["total_cost_usd"]))[
+                "run_id"
+            ]
+            if passing
+            else None
         ),
         "red_team_certified_run_id": (
-            min(rt_certified, key=lambda x: (x["total_cost_usd"], x["max_drift_pct"]))["run_id"]
+            min(rt_certified, key=lambda x: (x["total_cost_usd"], x["max_drift_pct"]))[
+                "run_id"
+            ]
             if rt_certified
             else None
         ),
@@ -193,6 +220,8 @@ def inspect_structure(
     source_id_or_path: str,
     ground_motion_id: str,
     constraints_json: str = "",
+    site_class: str = "D",
+    aftershock: bool = False,
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Load a building from an archetype ID or OpenBIM .ifc file and set active ground motion & constraints.
@@ -203,6 +232,8 @@ def inspect_structure(
         ground_motion_id: Ground motion ID (e.g. "muzaffarabad_2005_z4").
         constraints_json: Optional JSON string for RetrofitConstraints
             (forbid_story1_braces, max_budget_usd, max_base_shear_ratio, target_drift_pct).
+        site_class: BCP-2021 / NEHRP soil site class ("B", "C", "D", or "E"). Defaults to "D".
+        aftershock: Whether to run continuous mainshock -> settle -> aftershock sequence. Defaults to False.
         tool_context: ADK-injected ToolContext holding session state.
 
     Returns:
@@ -215,6 +246,16 @@ def inspect_structure(
     if tool_context is None:
         return {"error": "ToolContext is required."}
 
+    site_class_norm = (site_class or "D").strip().upper()
+    if site_class_norm not in SITE_CLASSES:
+        return {
+            "error": (
+                f"Invalid site_class '{site_class}'. "
+                f"Expected one of {sorted(SITE_CLASSES.keys())}."
+            )
+        }
+    aftershock_enabled = bool(aftershock)
+
     src_kind = source_type.strip().lower()
     metadata: dict[str, Any] | None = None
     source_ifc_path: str | None = None
@@ -226,7 +267,9 @@ def inspect_structure(
             source_ifc_path = source_id_or_path.strip()
             building, metadata = parse_ifc_to_building_spec(source_ifc_path)
         else:
-            return {"error": f"Unsupported source_type '{source_type}'. Expected 'archetype' or 'ifc'."}
+            return {
+                "error": f"Unsupported source_type '{source_type}'. Expected 'archetype' or 'ifc'."
+            }
         gm = get_ground_motion(ground_motion_id.strip())
     except Exception as exc:
         return {"error": str(exc)}
@@ -242,6 +285,8 @@ def inspect_structure(
     tool_context.state["ground_motion_id"] = gm.id
     tool_context.state["source_ifc_path"] = source_ifc_path
     tool_context.state["constraints"] = constraints.model_dump()
+    tool_context.state["site_class"] = site_class_norm
+    tool_context.state["aftershock"] = aftershock_enabled
     tool_context.state["iteration"] = 0
     tool_context.state["baseline_summary"] = None
     tool_context.state["red_team_passed"] = False
@@ -272,6 +317,8 @@ def inspect_structure(
             "duration_s": gm.duration_s,
         },
         "constraints": constraints.model_dump(),
+        "site_class": site_class_norm,
+        "aftershock": aftershock_enabled,
         "brace_placement_bounds": _valid_bounds_summary(building),
     }
     if metadata is not None:
@@ -295,10 +342,24 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
 
     building = BuildingSpec.model_validate(raw_spec)
     gm = get_ground_motion(str(gm_id))
-    res = run_simulation(building, gm, braces=None, bidirectional=True, excitation_angle_deg=0.0)
+    site_class = str(tool_context.state.get("site_class", "D"))
+    aftershock = bool(tool_context.state.get("aftershock", False))
+    res = run_simulation(
+        building,
+        gm,
+        braces=None,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=site_class,
+        aftershock=aftershock,
+    )
 
     hinge_total, hinge_by_story = _summarize_hinges(res)
-    critical_story = max(res.story_drifts_pct, key=lambda s: res.story_drifts_pct[s]) if res.story_drifts_pct else 1
+    critical_story = (
+        max(res.story_drifts_pct, key=lambda s: res.story_drifts_pct[s])
+        if res.story_drifts_pct
+        else 1
+    )
     session_id = _get_session_id(tool_context)
 
     compact_summary: dict[str, Any] = {
@@ -307,7 +368,13 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
         "converged": res.converged,
         "convergence_recoveries": res.convergence_recoveries,
         "T1_sec": res.T1_sec,
+        "site_class": res.site_class,
+        "aftershock_enabled": res.aftershock_enabled,
+        "sa_at_T1_g": res.sa_at_T1_g,
         "max_drift_pct": res.max_drift_pct,
+        "mainshock_max_drift_pct": res.mainshock_max_drift_pct,
+        "residual_drift_pct": res.residual_drift_pct,
+        "aftershock_max_drift_pct": res.aftershock_max_drift_pct,
         "code_limit_drift_pct": res.code_limit_drift_pct,
         "passes_code": res.passes_code,
         "story_drifts_pct": res.story_drifts_pct,
@@ -415,9 +482,15 @@ def test_multi_tech_retrofit(
     raw_jackets, err_j = _parse_list(jackets_json, "jackets_json")
     for err in (err_b, err_d, err_j):
         if err:
-            return {"status": "validation_error", "error": err, "valid_bounds": _valid_bounds_summary(building)}
+            return {
+                "status": "validation_error",
+                "error": err,
+                "valid_bounds": _valid_bounds_summary(building),
+            }
 
-    assert raw_braces is not None and raw_dampers is not None and raw_jackets is not None
+    assert (
+        raw_braces is not None and raw_dampers is not None and raw_jackets is not None
+    )
     if not (raw_braces or raw_dampers or raw_jackets):
         return {
             "status": "validation_error",
@@ -430,10 +503,20 @@ def test_multi_tech_retrofit(
         try:
             brace = BraceSpec.model_validate(item)
         except ValidationError as exc:
-            return {"status": "validation_error", "error": f"Brace {idx} invalid: {exc}", "valid_bounds": _valid_bounds_summary(building)}
-        berr = _validate_bay_item(brace.story, brace.axis, brace.bay_index, brace.grid_line, building, "Brace")
+            return {
+                "status": "validation_error",
+                "error": f"Brace {idx} invalid: {exc}",
+                "valid_bounds": _valid_bounds_summary(building),
+            }
+        berr = _validate_bay_item(
+            brace.story, brace.axis, brace.bay_index, brace.grid_line, building, "Brace"
+        )
         if berr:
-            return {"status": "validation_error", "error": berr, "valid_bounds": _valid_bounds_summary(building)}
+            return {
+                "status": "validation_error",
+                "error": berr,
+                "valid_bounds": _valid_bounds_summary(building),
+            }
         if constraints.forbid_story1_braces and brace.story == 1:
             return {
                 "status": "constraint_violation",
@@ -449,10 +532,25 @@ def test_multi_tech_retrofit(
         try:
             damper = DamperSpec.model_validate(item)
         except ValidationError as exc:
-            return {"status": "validation_error", "error": f"Damper {idx} invalid: {exc}", "valid_bounds": _valid_bounds_summary(building)}
-        derr = _validate_bay_item(damper.story, damper.axis, damper.bay_index, damper.grid_line, building, "Damper")
+            return {
+                "status": "validation_error",
+                "error": f"Damper {idx} invalid: {exc}",
+                "valid_bounds": _valid_bounds_summary(building),
+            }
+        derr = _validate_bay_item(
+            damper.story,
+            damper.axis,
+            damper.bay_index,
+            damper.grid_line,
+            building,
+            "Damper",
+        )
         if derr:
-            return {"status": "validation_error", "error": derr, "valid_bounds": _valid_bounds_summary(building)}
+            return {
+                "status": "validation_error",
+                "error": derr,
+                "valid_bounds": _valid_bounds_summary(building),
+            }
         damper_specs.append(damper)
 
     jacket_specs: list[ColumnJacketSpec] = []
@@ -461,7 +559,11 @@ def test_multi_tech_retrofit(
         try:
             jacket = ColumnJacketSpec.model_validate(item)
         except ValidationError as exc:
-            return {"status": "validation_error", "error": f"Jacket {idx} invalid: {exc}", "valid_bounds": _valid_bounds_summary(building)}
+            return {
+                "status": "validation_error",
+                "error": f"Jacket {idx} invalid: {exc}",
+                "valid_bounds": _valid_bounds_summary(building),
+            }
         if jacket.story < 1 or jacket.story > n_stories:
             return {
                 "status": "validation_error",
@@ -471,7 +573,17 @@ def test_multi_tech_retrofit(
         jacket_specs.append(jacket)
 
     plan = RetrofitPlan(braces=brace_specs, dampers=damper_specs, jackets=jacket_specs)
-    res = run_simulation(building, gm, retrofit_plan=plan, bidirectional=True, excitation_angle_deg=0.0)
+    site_class = str(tool_context.state.get("site_class", "D"))
+    aftershock = bool(tool_context.state.get("aftershock", False))
+    res = run_simulation(
+        building,
+        gm,
+        retrofit_plan=plan,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=site_class,
+        aftershock=aftershock,
+    )
 
     iteration = int(tool_context.state.get("iteration", 0)) + 1
     tool_context.state["iteration"] = iteration
@@ -481,12 +593,25 @@ def test_multi_tech_retrofit(
     base_max_drift = float(baseline.get("max_drift_pct", res.max_drift_pct))
     drift_reduction_pct = round(base_max_drift - res.max_drift_pct, 4)
 
-    protected_stories = {b.story for b in brace_specs} | {d.story for d in damper_specs} | {j.story for j in jacket_specs}
+    protected_stories = (
+        {b.story for b in brace_specs}
+        | {d.story for d in damper_specs}
+        | {j.story for j in jacket_specs}
+    )
     hinge_migration_warning = _detect_hinge_migration(res, baseline, protected_stories)
 
-    baseline_shear = float(tool_context.state.get("baseline_peak_base_shear_kn") or baseline.get("peak_base_shear_kn") or 0.0)
-    passes_target_drift = res.converged and (res.max_drift_pct <= constraints.target_drift_pct)
-    passes_budget = constraints.max_budget_usd is None or res.estimated_retrofit_cost_usd <= constraints.max_budget_usd
+    baseline_shear = float(
+        tool_context.state.get("baseline_peak_base_shear_kn")
+        or baseline.get("peak_base_shear_kn")
+        or 0.0
+    )
+    passes_target_drift = res.converged and (
+        res.max_drift_pct <= constraints.target_drift_pct
+    )
+    passes_budget = (
+        constraints.max_budget_usd is None
+        or res.estimated_retrofit_cost_usd <= constraints.max_budget_usd
+    )
     passes_base_shear_cap = (
         constraints.max_base_shear_ratio is None
         or baseline_shear <= 0.0
@@ -503,7 +628,13 @@ def test_multi_tech_retrofit(
         "converged": res.converged,
         "convergence_recoveries": res.convergence_recoveries,
         "T1_sec": res.T1_sec,
+        "site_class": res.site_class,
+        "aftershock_enabled": res.aftershock_enabled,
+        "sa_at_T1_g": res.sa_at_T1_g,
         "max_drift_pct": res.max_drift_pct,
+        "mainshock_max_drift_pct": res.mainshock_max_drift_pct,
+        "residual_drift_pct": res.residual_drift_pct,
+        "aftershock_max_drift_pct": res.aftershock_max_drift_pct,
         "code_limit_drift_pct": res.code_limit_drift_pct,
         "target_drift_pct": constraints.target_drift_pct,
         "drift_reduction_pct": drift_reduction_pct,
@@ -573,6 +704,8 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
     )
     constraints = _get_active_constraints(tool_context)
     baseline_shear = float(tool_context.state.get("baseline_peak_base_shear_kn") or 0.0)
+    site_class = str(tool_context.state.get("site_class", "D"))
+    aftershock = bool(tool_context.state.get("aftershock", False))
 
     stress_matrix = [
         ("muzaffarabad_2005_z4_0deg", "muzaffarabad_2005_z4", 0.0),
@@ -586,30 +719,49 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
 
     for label_sc, gm_id, angle in stress_matrix:
         gm = get_ground_motion(gm_id)
-        res = run_simulation(building, gm, retrofit_plan=plan, bidirectional=True, excitation_angle_deg=angle)
+        res = run_simulation(
+            building,
+            gm,
+            retrofit_plan=plan,
+            bidirectional=True,
+            excitation_angle_deg=angle,
+            site_class=site_class,
+            aftershock=aftershock,
+        )
         ok_drift = res.converged and res.max_drift_pct <= constraints.target_drift_pct
         ok_torsion = res.max_torsion_ratio <= 1.25
         ok_shear = (
             constraints.max_base_shear_ratio is None
             or baseline_shear <= 0.0
-            or res.peak_base_shear_kn <= baseline_shear * constraints.max_base_shear_ratio
+            or res.peak_base_shear_kn
+            <= baseline_shear * constraints.max_base_shear_ratio
         )
         passed = ok_drift and ok_torsion and ok_shear
 
         if not ok_drift:
-            axis_note = "Y-axis lateral weakness" if abs(angle - 90.0) < 1e-3 else "excessive drift"
+            axis_note = (
+                "Y-axis lateral weakness"
+                if abs(angle - 90.0) < 1e-3
+                else "excessive drift"
+            )
             failure_reasons.append(
                 f"{label_sc}: drift {res.max_drift_pct:.2f}% > {constraints.target_drift_pct:.2f}% ({axis_note})"
             )
         if not ok_torsion:
-            failure_reasons.append(f"{label_sc}: torsion ratio {res.max_torsion_ratio:.3f} > 1.25")
+            failure_reasons.append(
+                f"{label_sc}: torsion ratio {res.max_torsion_ratio:.3f} > 1.25"
+            )
         if not ok_shear:
-            failure_reasons.append(f"{label_sc}: base shear {res.peak_base_shear_kn:.1f} kN exceeded foundation cap")
+            failure_reasons.append(
+                f"{label_sc}: base shear {res.peak_base_shear_kn:.1f} kN exceeded foundation cap"
+            )
 
         scenarios.append(
             {
                 "name": label_sc,
                 "max_drift_pct": res.max_drift_pct,
+                "residual_drift_pct": res.residual_drift_pct,
+                "sa_at_T1_g": res.sa_at_T1_g,
                 "max_torsion_ratio": res.max_torsion_ratio,
                 "peak_base_shear_kn": res.peak_base_shear_kn,
                 "passed": passed,
@@ -621,6 +773,8 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
 
     report = {
         "run_id": run_id,
+        "site_class": site_class,
+        "aftershock_enabled": aftershock,
         "red_team_passed": red_team_passed,
         "scenarios": scenarios,
         "worst_case_scenario": worst["name"],
@@ -693,7 +847,11 @@ def get_optimization_leaderboard(tool_context: ToolContext) -> dict[str, Any]:
 
     compact_keys = (
         "T1_sec",
+        "site_class",
+        "aftershock_enabled",
+        "sa_at_T1_g",
         "max_drift_pct",
+        "residual_drift_pct",
         "passes_code",
         "plastic_hinges_total",
         "retrofit_steel_mass_kg",
