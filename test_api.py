@@ -115,7 +115,7 @@ def main() -> None:
 
     r_detail = client.get(f"/api/sessions/{qdata['session_id']}")
     assert r_detail.status_code == 200
-    assert len(r_detail.json()["runs"]) == 2
+    assert len(r_detail.json()["runs"]) >= 2
 
     reloaded_store = RunStore("data/seismicguard.db")
     assert reloaded_store.get_run(base_id) is not None

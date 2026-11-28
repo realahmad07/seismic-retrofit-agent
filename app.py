@@ -7,7 +7,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
-from typing import Any, AsyncGenerator, Literal
+from typing import Any, AsyncGenerator, Literal, Sequence
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from agent.seismic_agent import run_retrofit_session_stream
 from agent.store import run_store
+from agent.tools import compute_pareto_frontier
 from engine.archetypes import (
     ARCHETYPES,
     GROUND_MOTIONS,
@@ -27,7 +28,15 @@ from engine.archetypes import (
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
-from engine.schemas import BraceSpec, BuildingSpec, ColumnJacketSpec, DamperSpec, RetrofitPlan, SimulationResult
+from engine.schemas import (
+    BraceSpec,
+    BuildingSpec,
+    ColumnJacketSpec,
+    DamperSpec,
+    RetrofitConstraints,
+    RetrofitPlan,
+    SimulationResult,
+)
 from engine.solver import run_simulation
 
 load_dotenv()
@@ -59,6 +68,10 @@ class QuickSimulateRequest(BaseModel):
     source_id_or_path: str = "lahore_soft_story_3f"
     ground_motion_id: str = "muzaffarabad_2005_z4"
     session_id: str | None = None
+    forbid_story1_braces: bool = False
+    target_drift_pct: float = 2.0
+    max_budget_usd: float | None = None
+    max_base_shear_ratio: float | None = None
 
 
 def _is_gemini_configured() -> bool:
@@ -99,12 +112,22 @@ def _summarize_result(
         "code_limit_drift_pct": res.code_limit_drift_pct,
         "passes_code": res.passes_code,
         "story_drifts_pct": res.story_drifts_pct,
+        "story_drifts_x_pct": res.story_drifts_x_pct,
+        "story_drifts_y_pct": res.story_drifts_y_pct,
+        "peak_base_shear_kn": res.peak_base_shear_kn,
+        "max_torsion_ratio": res.max_torsion_ratio,
+        "torsional_irregularity": res.torsional_irregularity,
         "max_ductility_ratio": res.max_ductility_ratio,
         "plastic_hinges_total": len(res.plastic_hinge_elements),
         "plastic_hinges_by_story": dict(sorted(hinge_counts.items())),
         "critical_story": critical_story,
         "retrofit_steel_mass_kg": res.retrofit_steel_mass_kg,
+        "damper_count": res.damper_count,
+        "jacket_concrete_m3": res.jacket_concrete_m3,
         "estimated_retrofit_cost_usd": res.estimated_retrofit_cost_usd,
+        "total_cost_usd": res.estimated_retrofit_cost_usd,
+        "embodied_carbon_kg_co2e": res.embodied_carbon_kg_co2e,
+        "boq": res.boq,
         "runtime_sec": res.runtime_sec,
     }
     if rationale:
@@ -114,29 +137,71 @@ def _summarize_result(
     return summary
 
 
-def _select_quick_braces(building: BuildingSpec) -> list[BraceSpec]:
-    """Build symmetric perimeter steel braces targeting soft-story and upper-story stability."""
-    n_stories = len(building.story_heights)
-    y_perimeter = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
+def _build_xy_braces(
+    building: BuildingSpec,
+    stories: Sequence[int],
+    pattern: Literal["X_BRACE", "DIAGONAL"] = "DIAGONAL",
+    area_cm2: float = 25.0,
+) -> list[BraceSpec]:
+    x_perim = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
+    y_perim = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
+    braces: list[BraceSpec] = []
+    for s in stories:
+        for g in x_perim:
+            braces.append(BraceSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern=pattern, area_cm2=area_cm2))
+        for g in y_perim:
+            braces.append(BraceSpec(story=s, axis="Y", bay_index=0, grid_line=g, pattern=pattern, area_cm2=area_cm2))
+    return braces
 
-    # Use Story 1+2 X-brace/DIAGONAL for taller stiffer frames, or full-height DIAGONAL for slim frames
-    if building.col_size_m >= 0.40 and n_stories >= 3:
-        target_stories = [1, 2]
-        braces = [
-            BraceSpec(story=1, axis="X", bay_index=0, grid_line=g, pattern="X_BRACE", area_cm2=30.0)
-            for g in y_perimeter
-        ] + [
-            BraceSpec(story=2, axis="X", bay_index=0, grid_line=g, pattern="DIAGONAL", area_cm2=25.0)
-            for g in y_perimeter
-        ]
-        return braces
 
-    target_stories = list(range(1, n_stories + 1))
-    return [
-        BraceSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern="DIAGONAL", area_cm2=25.0)
-        for s in target_stories
-        for g in y_perimeter
+def _run_quick_red_team(
+    building: BuildingSpec,
+    plan: RetrofitPlan,
+    target_drift_pct: float,
+    baseline_shear: float,
+    max_base_shear_ratio: float | None,
+) -> dict[str, Any]:
+    matrix = [
+        ("muzaffarabad_2005_z4_0deg", "muzaffarabad_2005_z4", 0.0),
+        ("muzaffarabad_2005_z4_90deg", "muzaffarabad_2005_z4", 90.0),
+        ("quetta_chaman_z4_0deg", "quetta_chaman_z4", 0.0),
+        ("islamabad_margalla_z3_0deg", "islamabad_margalla_z3", 0.0),
     ]
+    scenarios: list[dict[str, Any]] = []
+    failure_reasons: list[str] = []
+    for name, gm_id, angle in matrix:
+        gm = get_ground_motion(gm_id)
+        res = run_simulation(building, gm, retrofit_plan=plan, bidirectional=True, excitation_angle_deg=angle)
+        ok_d = res.converged and res.max_drift_pct <= target_drift_pct
+        ok_t = res.max_torsion_ratio <= 1.25
+        ok_s = (
+            max_base_shear_ratio is None
+            or baseline_shear <= 0.0
+            or res.peak_base_shear_kn <= baseline_shear * max_base_shear_ratio
+        )
+        passed = ok_d and ok_t and ok_s
+        if not ok_d:
+            failure_reasons.append(f"{name}: drift {res.max_drift_pct:.2f}% > {target_drift_pct:.2f}%")
+        if not ok_t:
+            failure_reasons.append(f"{name}: torsion {res.max_torsion_ratio:.3f} > 1.25")
+        if not ok_s:
+            failure_reasons.append(f"{name}: shear {res.peak_base_shear_kn:.1f} kN exceeded cap")
+        scenarios.append(
+            {
+                "name": name,
+                "max_drift_pct": res.max_drift_pct,
+                "max_torsion_ratio": res.max_torsion_ratio,
+                "peak_base_shear_kn": res.peak_base_shear_kn,
+                "passed": passed,
+            }
+        )
+    worst = max(scenarios, key=lambda sc: sc["max_drift_pct"])
+    return {
+        "red_team_passed": all(sc["passed"] for sc in scenarios),
+        "scenarios": scenarios,
+        "worst_case_scenario": worst["name"],
+        "failure_reasons": failure_reasons,
+    }
 
 
 @app.get("/")
@@ -216,8 +281,18 @@ async def api_agent_stream(
     source_id_or_path: str = Query(...),
     ground_motion_id: str = Query(...),
     session_id: str | None = Query(default=None),
+    forbid_story1_braces: bool = Query(default=False),
+    target_drift_pct: float = Query(default=2.0, gt=0.0),
+    max_budget_usd: float | None = Query(default=None, gt=0.0),
+    max_base_shear_ratio: float | None = Query(default=None, gt=0.0),
 ) -> StreamingResponse:
-    """Stream live Google ADK retrofit agent events over Server-Sent Events (SSE)."""
+    """Stream live Google ADK 4-agent adversarial events over Server-Sent Events (SSE)."""
+    constraints = RetrofitConstraints(
+        forbid_story1_braces=forbid_story1_braces,
+        target_drift_pct=target_drift_pct,
+        max_budget_usd=max_budget_usd,
+        max_base_shear_ratio=max_base_shear_ratio,
+    )
 
     async def event_generator() -> AsyncGenerator[str, None]:
         if not _is_gemini_configured():
@@ -236,6 +311,7 @@ async def api_agent_stream(
             source_id_or_path=source_id_or_path,
             ground_motion_id=ground_motion_id,
             session_id=session_id,
+            constraints=constraints,
         )
         iterator = stream.__aiter__()
         try:
@@ -269,7 +345,7 @@ async def api_agent_stream(
 
 @app.post("/api/simulate/quick")
 def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
-    """Run deterministic OpenSeesPy baseline + multi-story perimeter brace retrofit without LLM."""
+    """Run deterministic multi-tech showcase (Baseline, Bracing/Jacket, Hybrid Damper+Jacket, Red-Team, Pareto)."""
     try:
         building = _load_building(req.source_type, req.source_id_or_path)
         gm = get_ground_motion(req.ground_motion_id.strip())
@@ -278,8 +354,11 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
 
     session_id = req.session_id or f"quick_{uuid4().hex[:8]}"
     building_dict = building.model_dump()
+    source_ifc_path = req.source_id_or_path.strip() if req.source_type == "ifc" else None
+    n_stories = len(building.story_heights)
 
-    base_res = run_simulation(building, gm, braces=None)
+    # 0. Bi-directional Baseline
+    base_res = run_simulation(building, gm, braces=None, bidirectional=True, excitation_angle_deg=0.0)
     base_summary = _summarize_result(base_res, iteration=0, label="Unretrofitted Baseline")
     base_run_id = run_store.save_run(
         session_id=session_id,
@@ -288,59 +367,120 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         building_spec=building_dict,
         ground_motion_id=gm.id,
         braces=[],
+        source_ifc_path=source_ifc_path,
+        boq=base_res.boq,
         summary=base_summary,
         telemetry=base_res.telemetry,
     )
 
-    braces = _select_quick_braces(building)
-    ret_res = run_simulation(building, gm, braces=braces)
-    if not ret_res.passes_code and len(building.story_heights) >= 3:
-        # Escalate to full-height perimeter DIAGONAL bracing if partial-height leaves upper drift > 2.0%
-        y_perimeter = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
-        braces = [
-            BraceSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern="DIAGONAL", area_cm2=25.0)
-            for s in range(1, len(building.story_heights) + 1)
-            for g in y_perimeter
-        ]
-        ret_res = run_simulation(building, gm, braces=braces)
+    # 1. Candidate 1: Symmetric X+Y Steel Bracing (or S1 RC Jacket + Upper Braces if forbid_story1_braces)
+    if req.forbid_story1_braces:
+        upper_stories = list(range(2, n_stories + 1)) if n_stories >= 2 else []
+        c1_braces = _build_xy_braces(building, upper_stories, pattern="DIAGONAL", area_cm2=25.0) if upper_stories else []
+        c1_jackets = [ColumnJacketSpec(story=1, added_thickness_m=0.12)]
+        c1_label = "Iteration 1: S1 RC Jacket + Upper X/Y Bracing"
+        c1_rationale = "Open-ground-floor compliant: Story 1 RC jacketing paired with symmetric upper X+Y steel bracing."
+    else:
+        c1_braces = _build_xy_braces(building, list(range(1, n_stories + 1)), pattern="DIAGONAL", area_cm2=25.0)
+        c1_jackets = []
+        c1_label = "Iteration 1: Symmetric X+Y Steel Bracing"
+        c1_rationale = "Symmetric bi-directional X+Y steel diagonal bracing eliminating soft-story & torsional drift."
 
-    ret_label = "Iteration 1: Optimal Symmetric Perimeter Bracing"
-    ret_summary = _summarize_result(
-        ret_res,
+    c1_plan = RetrofitPlan(braces=c1_braces, jackets=c1_jackets)
+    c1_res = run_simulation(building, gm, retrofit_plan=c1_plan, bidirectional=True, excitation_angle_deg=0.0)
+    c1_summary = _summarize_result(
+        c1_res,
         iteration=1,
-        label=ret_label,
-        rationale="Deterministic symmetric perimeter bracing suppressing soft-story and upper-story drift.",
+        label=c1_label,
+        rationale=c1_rationale,
         baseline_drift_pct=base_res.max_drift_pct,
     )
-    ret_run_id = run_store.save_run(
+    c1_run_id = run_store.save_run(
         session_id=session_id,
         iteration=1,
-        label=ret_label,
+        label=c1_label,
         building_spec=building_dict,
         ground_motion_id=gm.id,
-        braces=[b.model_dump() for b in braces],
-        summary=ret_summary,
-        telemetry=ret_res.telemetry,
+        braces=[b.model_dump() for b in c1_braces],
+        jackets=[j.model_dump() for j in c1_jackets],
+        source_ifc_path=source_ifc_path,
+        boq=c1_res.boq,
+        summary=c1_summary,
+        telemetry=c1_res.telemetry,
     )
 
+    # 2. Candidate 2: Open-Ground-Floor Hybrid (S1 RC Column Jacket + S1/S2 Viscous Dampers)
+    x_perim = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
+    y_perim = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
+    damper_stories = [1, 2] if n_stories >= 2 else [1]
+    c2_dampers = [
+        DamperSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern="DIAGONAL", damping_coeff_kns_m=650.0)
+        for s in damper_stories
+        for g in x_perim
+    ] + [
+        DamperSpec(story=1, axis="Y", bay_index=0, grid_line=g, pattern="DIAGONAL", damping_coeff_kns_m=650.0)
+        for g in y_perim
+    ]
+    c2_jackets = [ColumnJacketSpec(story=1, added_thickness_m=0.12)]
+    c2_plan = RetrofitPlan(dampers=c2_dampers, jackets=c2_jackets)
+    c2_res = run_simulation(building, gm, retrofit_plan=c2_plan, bidirectional=True, excitation_angle_deg=0.0)
+    c2_label = "Iteration 2: Open-Ground Hybrid (S1 Jacket + Viscous Dampers)"
+    c2_summary = _summarize_result(
+        c2_res,
+        iteration=2,
+        label=c2_label,
+        rationale="Story 1 RC column jacketing + Maxwell viscous fluid dampers preserving open ground floor.",
+        baseline_drift_pct=base_res.max_drift_pct,
+    )
+    c2_run_id = run_store.save_run(
+        session_id=session_id,
+        iteration=2,
+        label=c2_label,
+        building_spec=building_dict,
+        ground_motion_id=gm.id,
+        braces=[],
+        dampers=[d.model_dump() for d in c2_dampers],
+        jackets=[j.model_dump() for j in c2_jackets],
+        source_ifc_path=source_ifc_path,
+        boq=c2_res.boq,
+        summary=c2_summary,
+        telemetry=c2_res.telemetry,
+    )
+
+    # 3. Red-Team 4-scenario stress test on top passing candidate
+    candidates = [(c1_run_id, c1_plan, c1_res), (c2_run_id, c2_plan, c2_res)]
+    passing_cands = [c for c in candidates if c[2].passes_code]
+    target_id, target_plan, _ = (
+        min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd) if passing_cands else candidates[0]
+    )
+    red_team_report = _run_quick_red_team(
+        building,
+        target_plan,
+        req.target_drift_pct,
+        base_res.peak_base_shear_kn,
+        req.max_base_shear_ratio,
+    )
+    red_team_report["run_id"] = target_id
+    run_store.update_run_red_team(target_id, red_team_report)
+
+    pareto = compute_pareto_frontier(session_id)
     best = run_store.get_best_passing_run(session_id)
+    runs_out = [
+        {"run_id": base_run_id, "iteration": 0, "label": "Unretrofitted Baseline", "braces": [], "dampers": [], "jackets": [], "summary": base_summary},
+        {"run_id": c1_run_id, "iteration": 1, "label": c1_label, "braces": [b.model_dump() for b in c1_braces], "dampers": [], "jackets": [j.model_dump() for j in c1_jackets], "summary": c1_summary},
+        {"run_id": c2_run_id, "iteration": 2, "label": c2_label, "braces": [], "dampers": [d.model_dump() for d in c2_dampers], "jackets": [j.model_dump() for j in c2_jackets], "summary": c2_summary},
+    ]
+
     return {
         "session_id": session_id,
         "building_spec": building_dict,
         "ground_motion_id": gm.id,
         "baseline_run_id": base_run_id,
-        "retrofit_run_id": ret_run_id,
+        "retrofit_run_id": c1_run_id,
         "best_passing_run_id": best["run_id"] if best else None,
-        "runs": [
-            {"run_id": base_run_id, "iteration": 0, "label": "Unretrofitted Baseline", "braces": [], "summary": base_summary},
-            {
-                "run_id": ret_run_id,
-                "iteration": 1,
-                "label": ret_label,
-                "braces": [b.model_dump() for b in braces],
-                "summary": ret_summary,
-            },
-        ],
+        "runs": runs_out,
+        "pareto": pareto,
+        "red_team_report": red_team_report,
     }
 
 

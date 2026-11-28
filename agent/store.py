@@ -75,6 +75,7 @@ class RunStore:
                     jackets_json TEXT NOT NULL DEFAULT '[]',
                     source_ifc_path TEXT,
                     boq_json TEXT NOT NULL DEFAULT '{}',
+                    red_team_json TEXT,
                     summary_json TEXT NOT NULL,
                     telemetry_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
@@ -90,6 +91,7 @@ class RunStore:
                 ("jackets_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("source_ifc_path", "TEXT"),
                 ("boq_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ("red_team_json", "TEXT"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -113,6 +115,9 @@ class RunStore:
             "jackets": json.loads(row["jackets_json"]) if "jackets_json" in keys and row["jackets_json"] else [],
             "source_ifc_path": row["source_ifc_path"] if "source_ifc_path" in keys else None,
             "boq": json.loads(row["boq_json"]) if "boq_json" in keys and row["boq_json"] else {},
+            "red_team_report": (
+                json.loads(row["red_team_json"]) if "red_team_json" in keys and row["red_team_json"] else None
+            ),
             "summary": json.loads(row["summary_json"]),
             "telemetry": json.loads(row["telemetry_json"]),
         }
@@ -151,6 +156,7 @@ class RunStore:
         jackets: list[dict[str, Any]] | None = None,
         source_ifc_path: str | None = None,
         boq: dict[str, Any] | None = None,
+        red_team_report: dict[str, Any] | None = None,
     ) -> str:
         """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
@@ -171,6 +177,7 @@ class RunStore:
                 "jackets": jackets_list,
                 "source_ifc_path": source_ifc_path,
                 "boq": boq_dict,
+                "red_team_report": red_team_report,
                 "summary": summary,
                 "telemetry": telemetry,
             }
@@ -181,8 +188,8 @@ class RunStore:
                 INSERT OR REPLACE INTO runs (
                     run_id, session_id, iteration, label, building_spec_json,
                     ground_motion_id, braces_json, dampers_json, jackets_json,
-                    source_ifc_path, boq_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_ifc_path, boq_json, red_team_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -196,6 +203,7 @@ class RunStore:
                     json.dumps(jackets_list),
                     source_ifc_path,
                     json.dumps(boq_dict),
+                    json.dumps(red_team_report) if red_team_report is not None else None,
                     json.dumps(summary),
                     json.dumps(telemetry),
                     now,
@@ -258,6 +266,20 @@ class RunStore:
                 }
             )
             return resolved_id
+
+    def update_run_red_team(self, run_id: str, report: dict[str, Any]) -> None:
+        """Persist the Red-Team adversarial stress-test report for an existing run."""
+        with self._lock:
+            run = self.get_run(run_id)
+            if run is None:
+                raise KeyError(f"Run '{run_id}' not found in RunStore.")
+            run["red_team_report"] = report
+            run["summary"]["red_team_passed"] = bool(report.get("red_team_passed"))
+            self._conn.execute(
+                "UPDATE runs SET red_team_json = ?, summary_json = ? WHERE run_id = ?",
+                (json.dumps(report), json.dumps(run["summary"]), run_id),
+            )
+            self._conn.commit()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         """Retrieve a full simulation run (including 3D telemetry) by run_id."""
