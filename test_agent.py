@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -40,7 +41,7 @@ def run_part_a_deterministic() -> None:
     if not Path(ifc_path).is_file():
         generate_sample_ifc(ifc_path)
 
-    session_id = "part_a_deterministic"
+    session_id = f"part_a_{uuid4().hex[:8]}"
     ctx = _MockToolContext(session=_MockSession(id=session_id), state={"session_id": session_id})
 
     # Verify create_seismic_agent constructs without output_schema

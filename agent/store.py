@@ -71,18 +71,36 @@ class RunStore:
                     building_spec_json TEXT NOT NULL,
                     ground_motion_id TEXT NOT NULL,
                     braces_json TEXT NOT NULL,
+                    dampers_json TEXT NOT NULL DEFAULT '[]',
+                    jackets_json TEXT NOT NULL DEFAULT '[]',
+                    source_ifc_path TEXT,
+                    boq_json TEXT NOT NULL DEFAULT '{}',
                     summary_json TEXT NOT NULL,
                     telemetry_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )
                 """
             )
+            # Safe schema migration for existing SQLite databases
+            existing_cols = {
+                row["name"] for row in cur.execute("PRAGMA table_info(runs)").fetchall()
+            }
+            migrations = [
+                ("dampers_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("jackets_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("source_ifc_path", "TEXT"),
+                ("boq_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ]
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE runs ADD COLUMN {col_name} {col_def}")
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_session_iter ON runs (session_id, iteration)"
             )
             self._conn.commit()
 
     def _row_to_run(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "run_id": row["run_id"],
             "session_id": row["session_id"],
@@ -91,6 +109,10 @@ class RunStore:
             "building_spec": json.loads(row["building_spec_json"]),
             "ground_motion_id": row["ground_motion_id"],
             "braces": json.loads(row["braces_json"]),
+            "dampers": json.loads(row["dampers_json"]) if "dampers_json" in keys and row["dampers_json"] else [],
+            "jackets": json.loads(row["jackets_json"]) if "jackets_json" in keys and row["jackets_json"] else [],
+            "source_ifc_path": row["source_ifc_path"] if "source_ifc_path" in keys else None,
+            "boq": json.loads(row["boq_json"]) if "boq_json" in keys and row["boq_json"] else {},
             "summary": json.loads(row["summary_json"]),
             "telemetry": json.loads(row["telemetry_json"]),
         }
@@ -125,11 +147,18 @@ class RunStore:
         summary: dict[str, Any],
         telemetry: dict[str, Any],
         run_id: str | None = None,
+        dampers: list[dict[str, Any]] | None = None,
+        jackets: list[dict[str, Any]] | None = None,
+        source_ifc_path: str | None = None,
+        boq: dict[str, Any] | None = None,
     ) -> str:
         """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
             resolved_id = run_id or f"run_{iteration}_{uuid4().hex[:8]}"
             now = _utc_now_iso()
+            dampers_list = list(dampers or [])
+            jackets_list = list(jackets or [])
+            boq_dict = dict(boq or summary.get("boq") or {})
             record = {
                 "run_id": resolved_id,
                 "session_id": session_id,
@@ -138,6 +167,10 @@ class RunStore:
                 "building_spec": building_spec,
                 "ground_motion_id": ground_motion_id,
                 "braces": braces,
+                "dampers": dampers_list,
+                "jackets": jackets_list,
+                "source_ifc_path": source_ifc_path,
+                "boq": boq_dict,
                 "summary": summary,
                 "telemetry": telemetry,
             }
@@ -147,8 +180,9 @@ class RunStore:
                 """
                 INSERT OR REPLACE INTO runs (
                     run_id, session_id, iteration, label, building_spec_json,
-                    ground_motion_id, braces_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ground_motion_id, braces_json, dampers_json, jackets_json,
+                    source_ifc_path, boq_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -158,6 +192,10 @@ class RunStore:
                     json.dumps(building_spec),
                     ground_motion_id,
                     json.dumps(braces),
+                    json.dumps(dampers_list),
+                    json.dumps(jackets_list),
+                    source_ifc_path,
+                    json.dumps(boq_dict),
                     json.dumps(summary),
                     json.dumps(telemetry),
                     now,

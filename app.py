@@ -24,9 +24,10 @@ from engine.archetypes import (
     get_archetype,
     get_ground_motion,
 )
+from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
-from engine.schemas import BraceSpec, BuildingSpec, SimulationResult
+from engine.schemas import BraceSpec, BuildingSpec, ColumnJacketSpec, DamperSpec, RetrofitPlan, SimulationResult
 from engine.solver import run_simulation
 
 load_dotenv()
@@ -35,9 +36,11 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 UPLOADS_DIR = BASE_DIR / "uploads"
 SAMPLES_DIR = BASE_DIR / "samples"
+EXPORTS_DIR = BASE_DIR / "exports"
 STATIC_DIR.mkdir(exist_ok=True)
 UPLOADS_DIR.mkdir(exist_ok=True)
 SAMPLES_DIR.mkdir(exist_ok=True)
+EXPORTS_DIR.mkdir(exist_ok=True)
 
 SAMPLE_IFC_PATH = SAMPLES_DIR / "lahore_plaza_3f.ifc"
 if not SAMPLE_IFC_PATH.is_file():
@@ -382,3 +385,50 @@ def api_get_run(run_id: str) -> dict[str, Any]:
     if run is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
     return run
+
+
+@app.get("/api/runs/{run_id}/export-ifc")
+def api_export_run_ifc(run_id: str) -> FileResponse:
+    """Export a retrofitted run as a schema-validated IFC4 model for download."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+
+    building_spec = BuildingSpec.model_validate(run["building_spec"])
+    plan = RetrofitPlan(
+        braces=[BraceSpec.model_validate(b) for b in run.get("braces", [])],
+        dampers=[DamperSpec.model_validate(d) for d in run.get("dampers", [])],
+        jackets=[ColumnJacketSpec.model_validate(j) for j in run.get("jackets", [])],
+    )
+    summary = run.get("summary") or {}
+    sim_result = SimulationResult(
+        archetype_id=building_spec.id or building_spec.name,
+        ground_motion_id=run["ground_motion_id"],
+        converged=bool(summary.get("converged", True)),
+        convergence_recoveries=int(summary.get("convergence_recoveries", 0)),
+        runtime_sec=float(summary.get("runtime_sec", 0.0)),
+        T1_sec=max(1e-4, float(summary.get("T1_sec", 0.5))),
+        max_drift_pct=float(summary.get("max_drift_pct", 0.0)),
+        passes_code=bool(summary.get("passes_code", False)),
+        story_drifts_pct={int(k): float(v) for k, v in (summary.get("story_drifts_pct") or {}).items()},
+        max_ductility_ratio=float(summary.get("max_ductility_ratio", 0.0)),
+        retrofit_steel_mass_kg=float(summary.get("retrofit_steel_mass_kg", 0.0)),
+        estimated_retrofit_cost_usd=float(summary.get("estimated_retrofit_cost_usd", 0.0)),
+        peak_base_shear_kn=float(summary.get("peak_base_shear_kn", 0.0)),
+        max_torsion_ratio=float(summary.get("max_torsion_ratio", 1.0)),
+        embodied_carbon_kg_co2e=float(summary.get("embodied_carbon_kg_co2e", 0.0)),
+    )
+
+    out_path = EXPORTS_DIR / f"{run_id}_retrofitted.ifc"
+    export_retrofitted_ifc(
+        building_spec=building_spec,
+        retrofit_plan=plan,
+        sim_result=sim_result,
+        output_path=str(out_path),
+        source_ifc_path=run.get("source_ifc_path"),
+    )
+    return FileResponse(
+        path=str(out_path),
+        media_type="application/x-step",
+        filename=f"seismicguard_{run_id}_retrofitted.ifc",
+    )

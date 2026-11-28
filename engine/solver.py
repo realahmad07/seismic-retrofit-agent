@@ -1,20 +1,35 @@
-"""3D nonlinear OpenSeesPy structural solver and seismic retrofit evaluator."""
+"""3D nonlinear OpenSeesPy structural solver supporting braces, viscous dampers, RC jackets, and 2D shaking."""
 
 from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Sequence
 
-import numpy as np
 import openseespy.opensees as ops
 
 from engine.archetypes import generate_ground_motion
-from engine.schemas import BraceSpec, BuildingSpec, GroundMotionSpec, SimulationResult
+from engine.schemas import (
+    BraceSpec,
+    BuildingSpec,
+    ColumnJacketSpec,
+    DamperSpec,
+    GroundMotionSpec,
+    RetrofitPlan,
+    SimulationResult,
+)
 
 STEEL_DENSITY_KG_M3 = 7850.0
 STEEL_COST_USD_PER_KG = 4.5
+STEEL_CARBON_KG_PER_KG = 1.85
+
+DAMPER_COST_USD_PER_UNIT = 3600.0
+DAMPER_CARBON_KG_PER_UNIT = 420.0
+
+JACKET_COST_USD_PER_M3 = 680.0
+JACKET_CARBON_KG_PER_M3 = 360.0
+
 BRACE_FY_KPA = 345e3
 BRACE_E_KPA = 200e6
 REBAR_E_KPA = 200e6
@@ -28,8 +43,13 @@ class _MemberRecord:
     ele_tag: int
     i_id: str
     j_id: str
-    kind: Literal["column", "beam", "brace"]
+    kind: Literal["column", "beam", "brace", "damper"]
     story: int
+    section_label: str = ""
+    section_w_m: float | None = None
+    section_h_m: float | None = None
+    jacketed: bool = False
+    spec: dict[str, Any] = field(default_factory=dict)
     phi_y_z: float = 0.0
     phi_y_y: float = 0.0
     length_m: float = 0.0
@@ -79,7 +99,6 @@ def _create_rc_fiber_section(
         for y_loc, z_loc in coords:
             ops.fiber(y_loc, z_loc, bar_area, steel_mat_tag)
     else:
-        # Concentrate flexural steel at top/bottom flanges (3 top, 3 bottom) + 2 skin bars
         flange_area = (0.45 * steel_area_total) / 3.0
         skin_area = (0.10 * steel_area_total) / 2.0
         for z_loc in (-zb, zb):
@@ -91,23 +110,26 @@ def _create_rc_fiber_section(
 
 def _bay_corner_nodes(
     building: BuildingSpec,
-    brace: BraceSpec,
+    story: int,
+    axis: Literal["X", "Y"],
+    bay_index: int,
+    grid_line: int,
     node_lookup: dict[tuple[int, int, int], int],
 ) -> tuple[int, int, int, int]:
-    """Resolve (bot_left, bot_right, top_left, top_right) node tags for a BraceSpec."""
+    """Resolve (bot_left, bot_right, top_left, top_right) node tags for a bay on a story."""
     n_stories = len(building.story_heights)
-    if brace.story < 1 or brace.story > n_stories:
-        raise ValueError(f"Brace story {brace.story} out of range 1..{n_stories}")
+    if story < 1 or story > n_stories:
+        raise ValueError(f"Story {story} out of range 1..{n_stories}")
 
-    s_bot = brace.story - 1
-    s_top = brace.story
+    s_bot = story - 1
+    s_top = story
 
-    if brace.axis == "X":
-        if brace.bay_index >= len(building.x_bays):
-            raise ValueError(f"X bay_index {brace.bay_index} out of range 0..{len(building.x_bays) - 1}")
-        if brace.grid_line > len(building.y_bays):
-            raise ValueError(f"Y grid_line {brace.grid_line} out of range 0..{len(building.y_bays)}")
-        ix, iy = brace.bay_index, brace.grid_line
+    if axis == "X":
+        if bay_index >= len(building.x_bays):
+            raise ValueError(f"X bay_index {bay_index} out of range 0..{len(building.x_bays) - 1}")
+        if grid_line > len(building.y_bays):
+            raise ValueError(f"Y grid_line {grid_line} out of range 0..{len(building.y_bays)}")
+        ix, iy = bay_index, grid_line
         return (
             node_lookup[(ix, iy, s_bot)],
             node_lookup[(ix + 1, iy, s_bot)],
@@ -115,11 +137,11 @@ def _bay_corner_nodes(
             node_lookup[(ix + 1, iy, s_top)],
         )
 
-    if brace.bay_index >= len(building.y_bays):
-        raise ValueError(f"Y bay_index {brace.bay_index} out of range 0..{len(building.y_bays) - 1}")
-    if brace.grid_line > len(building.x_bays):
-        raise ValueError(f"X grid_line {brace.grid_line} out of range 0..{len(building.x_bays)}")
-    ix, iy = brace.grid_line, brace.bay_index
+    if bay_index >= len(building.y_bays):
+        raise ValueError(f"Y bay_index {bay_index} out of range 0..{len(building.y_bays) - 1}")
+    if grid_line > len(building.x_bays):
+        raise ValueError(f"X grid_line {grid_line} out of range 0..{len(building.x_bays)}")
+    ix, iy = grid_line, bay_index
     return (
         node_lookup[(ix, iy, s_bot)],
         node_lookup[(ix, iy + 1, s_bot)],
@@ -148,13 +170,17 @@ def add_steel_braces(
     ele_tag = start_ele_tag
 
     for b_idx, brace in enumerate(braces):
-        bl, br, tl, tr = _bay_corner_nodes(building, brace, node_lookup)
+        bl, br, tl, tr = _bay_corner_nodes(
+            building, brace.story, brace.axis, brace.bay_index, brace.grid_line, node_lookup
+        )
         area_m2 = brace.area_cm2 * 1e-4
 
         if brace.pattern == "DIAGONAL":
             segments = [(bl, tr)]
+            pat_label = "Diagonal Brace"
         elif brace.pattern == "X_BRACE":
             segments = [(bl, tr), (br, tl)]
+            pat_label = "X-Brace"
         elif brace.pattern == "CHEVRON":
             key = (brace.axis, brace.story, brace.bay_index, brace.grid_line)
             if midspan_nodes is None or key not in midspan_nodes:
@@ -164,6 +190,7 @@ def add_steel_braces(
                 )
             mid_node = midspan_nodes[key]
             segments = [(bl, mid_node), (br, mid_node)]
+            pat_label = "Chevron Brace"
         else:
             raise ValueError(f"Unsupported brace pattern: {brace.pattern}")
 
@@ -182,6 +209,8 @@ def add_steel_braces(
                     j_id=f"n{nj}",
                     kind="brace",
                     story=brace.story,
+                    section_label=f"Steel {pat_label} {brace.area_cm2:g}cm2",
+                    spec={"pattern": brace.pattern, "area_cm2": brace.area_cm2, "axis": brace.axis},
                     length_m=length_m,
                     eps_y=eps_y_brace,
                 )
@@ -190,6 +219,83 @@ def add_steel_braces(
 
     estimated_cost_usd = total_mass_kg * STEEL_COST_USD_PER_KG
     return records, total_mass_kg, estimated_cost_usd
+
+
+def add_viscous_dampers(
+    building: BuildingSpec,
+    dampers: Sequence[DamperSpec],
+    node_lookup: dict[tuple[int, int, int], int],
+    midspan_nodes: dict[tuple[str, int, int, int], int] | None = None,
+    start_ele_tag: int = 20000,
+    start_mat_tag: int = 9500,
+) -> tuple[list[_MemberRecord], int, float, float]:
+    """Add ViscousDamper (Maxwell) truss elements and return (records, unit_count, cost_usd, carbon_kg)."""
+    if not dampers:
+        return [], 0, 0.0, 0.0
+
+    records: list[_MemberRecord] = []
+    ele_tag = start_ele_tag
+    mat_tag = start_mat_tag
+    unit_count = 0
+
+    for d_idx, damper in enumerate(dampers):
+        bl, br, tl, tr = _bay_corner_nodes(
+            building, damper.story, damper.axis, damper.bay_index, damper.grid_line, node_lookup
+        )
+
+        if damper.pattern == "DIAGONAL":
+            segments = [(bl, tr)]
+        elif damper.pattern == "CHEVRON":
+            key = (damper.axis, damper.story, damper.bay_index, damper.grid_line)
+            if midspan_nodes is None or key not in midspan_nodes:
+                raise ValueError(
+                    f"Midspan node missing for CHEVRON damper at {key}. "
+                    "Ensure midspan beam nodes are prepared before adding CHEVRON dampers."
+                )
+            mid_node = midspan_nodes[key]
+            segments = [(bl, mid_node), (br, mid_node)]
+        else:
+            raise ValueError(f"Unsupported damper pattern: {damper.pattern}")
+
+        for seg_idx, (ni, nj) in enumerate(segments):
+            length_m = math.dist(ops.nodeCoord(ni), ops.nodeCoord(nj))
+            # Scale force-displacement (K, Cd) to stress-strain for truss(A=1.0)
+            k_mat = damper.strut_stiffness_kn_m * length_m
+            cd_mat = damper.damping_coeff_kns_m * (length_m**damper.alpha)
+
+            try:
+                ops.uniaxialMaterial("ViscousDamper", mat_tag, k_mat, cd_mat, damper.alpha)
+            except Exception:
+                ops.uniaxialMaterial("Viscous", mat_tag, damper.damping_coeff_kns_m * length_m, 1.0)
+
+            ops.element("truss", ele_tag, ni, nj, 1.0, mat_tag)
+            unit_count += 1
+            records.append(
+                _MemberRecord(
+                    elem_id=f"damper_s{damper.story}_{damper.axis}{damper.bay_index}_g{damper.grid_line}_{d_idx}_{seg_idx}",
+                    ele_tag=ele_tag,
+                    i_id=f"n{ni}",
+                    j_id=f"n{nj}",
+                    kind="damper",
+                    story=damper.story,
+                    section_label=f"Viscous Damper {int(round(damper.damping_coeff_kns_m))}kN·s/m",
+                    spec={
+                        "Cd": damper.damping_coeff_kns_m,
+                        "alpha": damper.alpha,
+                        "K": damper.strut_stiffness_kn_m,
+                        "pattern": damper.pattern,
+                        "axis": damper.axis,
+                    },
+                    length_m=length_m,
+                    eps_y=0.02,
+                )
+            )
+            ele_tag += 1
+            mat_tag += 1
+
+    cost_usd = unit_count * DAMPER_COST_USD_PER_UNIT
+    carbon_kg = unit_count * DAMPER_CARBON_KG_PER_UNIT
+    return records, unit_count, cost_usd, carbon_kg
 
 
 def _set_algorithm(name: str) -> None:
@@ -249,13 +355,27 @@ def run_simulation(
     ground_motion: GroundMotionSpec,
     braces: Sequence[BraceSpec] | None = None,
     excitation_axis: Literal["X", "Y", "XY"] = "X",
+    *,
+    dampers: Sequence[DamperSpec] | None = None,
+    jackets: Sequence[ColumnJacketSpec] | None = None,
+    retrofit_plan: RetrofitPlan | None = None,
+    excitation_angle_deg: float = 0.0,
+    bidirectional: bool = True,
 ) -> SimulationResult:
-    """Build and run a 3D nonlinear OpenSeesPy simulation for the given building and ground motion."""
+    """Build and run a 3D nonlinear OpenSeesPy simulation with multi-tech retrofits and 2D shaking."""
     t_start = time.perf_counter()
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
 
     braces_list = list(braces or [])
+    dampers_list = list(dampers or [])
+    jackets_list = list(jackets or [])
+    if retrofit_plan is not None:
+        braces_list.extend(retrofit_plan.braces)
+        dampers_list.extend(retrofit_plan.dampers)
+        jackets_list.extend(retrofit_plan.jackets)
+
+    jackets_by_story: dict[int, ColumnJacketSpec] = {j.story: j for j in jackets_list}
 
     xs = [0.0]
     for dx in building.x_bays:
@@ -269,6 +389,7 @@ def run_simulation(
 
     nx, ny, nz = len(xs), len(ys), len(zs)
     n_stories = len(building.story_heights)
+    total_height = sum(building.story_heights)
 
     # Create primary structural grid nodes
     node_lookup: dict[tuple[int, int, int], int] = {}
@@ -298,22 +419,29 @@ def run_simulation(
                     ops.mass(node_tag, m, m, m * 1e-3, 1e-6, 1e-6, 1e-6)
                 node_tag += 1
 
-    # Prepare midspan nodes if any CHEVRON braces require splitting a top beam
+    # Prepare midspan nodes if any CHEVRON braces or dampers require splitting a top beam
     midspan_nodes: dict[tuple[str, int, int, int], int] = {}
+    chevron_items: list[tuple[Literal["X", "Y"], int, int, int]] = []
     for brace in braces_list:
-        if brace.pattern != "CHEVRON":
-            continue
-        _bay_corner_nodes(building, brace, node_lookup)
-        key = (brace.axis, brace.story, brace.bay_index, brace.grid_line)
+        if brace.pattern == "CHEVRON":
+            _bay_corner_nodes(building, brace.story, brace.axis, brace.bay_index, brace.grid_line, node_lookup)
+            chevron_items.append((brace.axis, brace.story, brace.bay_index, brace.grid_line))
+    for damper in dampers_list:
+        if damper.pattern == "CHEVRON":
+            _bay_corner_nodes(building, damper.story, damper.axis, damper.bay_index, damper.grid_line, node_lookup)
+            chevron_items.append((damper.axis, damper.story, damper.bay_index, damper.grid_line))
+
+    for axis_c, story_c, bay_c, grid_c in chevron_items:
+        key = (axis_c, story_c, bay_c, grid_c)
         if key in midspan_nodes:
             continue
-        if brace.axis == "X":
-            x_mid = 0.5 * (xs[brace.bay_index] + xs[brace.bay_index + 1])
-            y_mid = ys[brace.grid_line]
+        if axis_c == "X":
+            x_mid = 0.5 * (xs[bay_c] + xs[bay_c + 1])
+            y_mid = ys[grid_c]
         else:
-            x_mid = xs[brace.grid_line]
-            y_mid = 0.5 * (ys[brace.bay_index] + ys[brace.bay_index + 1])
-        z_mid = zs[brace.story]
+            x_mid = xs[grid_c]
+            y_mid = 0.5 * (ys[bay_c] + ys[bay_c + 1])
+        z_mid = zs[story_c]
         ops.node(node_tag, x_mid, y_mid, z_mid)
         ops.mass(node_tag, 1e-3, 1e-3, 1e-3, 1e-6, 1e-6, 1e-6)
         midspan_nodes[key] = node_tag
@@ -323,12 +451,12 @@ def run_simulation(
                 "x": round(float(x_mid), 4),
                 "y": round(float(y_mid), 4),
                 "z": round(float(z_mid), 4),
-                "story": brace.story,
+                "story": story_c,
             }
         )
         node_tag += 1
 
-    # Rigid floor diaphragm coupling at each upper story using the center-most grid node as master
+    # Rigid floor diaphragm coupling at each upper story
     center_ix = (nx - 1) // 2
     center_iy = (ny - 1) // 2
     for s in range(1, nz):
@@ -337,7 +465,7 @@ def run_simulation(
         if slaves:
             ops.rigidDiaphragm(3, master_tag, *slaves)
 
-    # Materials (units: kN, m)
+    # Base RC materials (units: kN, m)
     fc_kpa = building.concrete_fc_kpa
     ec_kpa = 4700.0 * math.sqrt(fc_kpa / 1000.0) * 1000.0
     fpc = -fc_kpa
@@ -348,7 +476,6 @@ def run_simulation(
     ops.uniaxialMaterial("Concrete01", 1, fpc, epsc0, fpcu, epsu)
     ops.uniaxialMaterial("Steel02", 2, building.rebar_fy_kpa, REBAR_E_KPA, 0.015, 18.0, 0.925, 0.15)
 
-    # Fiber sections & Lobatto integrations
     g_mod = ec_kpa / 2.4
     j_col = _rect_torsion_j(building.col_size_m, building.col_size_m)
     gj_col = g_mod * j_col
@@ -356,9 +483,9 @@ def run_simulation(
     _create_rc_fiber_section(1, 1, 2, building.col_size_m, building.col_size_m, as_col, gj_col, is_column=True)
     ops.beamIntegration("Lobatto", 1, 1, 3)
 
-    # Ground-floor soft-story column material/section when soft_story_factor != 1.0
+    # Ground-floor soft-story column section (overridden if Story 1 is jacketed)
     col_s1_int_tag = 1
-    if not math.isclose(building.soft_story_factor, 1.0, rel_tol=1e-6):
+    if not math.isclose(building.soft_story_factor, 1.0, rel_tol=1e-6) and 1 not in jackets_by_story:
         sf = building.soft_story_factor
         fpc_s1 = fpc * sf
         ec_s1 = ec_kpa * sf
@@ -370,19 +497,50 @@ def run_simulation(
         ops.beamIntegration("Lobatto", 2, 2, 3)
         col_s1_int_tag = 2
 
+    # Beam fiber section
     j_beam = _rect_torsion_j(building.beam_w_m, building.beam_h_m)
     gj_beam = g_mod * j_beam
     as_beam = 0.015 * building.beam_w_m * building.beam_h_m
     _create_rc_fiber_section(3, 1, 2, building.beam_w_m, building.beam_h_m, as_beam, gj_beam, is_column=False)
     ops.beamIntegration("Lobatto", 3, 3, 3)
 
-    # Geometric transformations: PDelta for vertical columns, Linear for horizontal beams
+    # Jacketed column materials & fiber sections per jacketed story
+    jacket_int_tags: dict[int, tuple[int, float]] = {}
+    next_mat_tag = 10
+    next_sec_tag = 10
+    next_int_tag = 10
+    jacket_concrete_m3 = 0.0
+
+    for story_j, jspec in jackets_by_story.items():
+        if story_j < 1 or story_j > n_stories:
+            raise ValueError(f"ColumnJacketSpec story {story_j} out of range 1..{n_stories}")
+        col_j_size = building.col_size_m + 2.0 * jspec.added_thickness_m
+        fc_j = jspec.concrete_fc_kpa
+        ec_j = 4700.0 * math.sqrt(fc_j / 1000.0) * 1000.0
+        fpc_j = -fc_j
+        epsc0_j = 2.0 * fpc_j / ec_j
+        ops.uniaxialMaterial("Concrete01", next_mat_tag, fpc_j, epsc0_j, 0.45 * fpc_j, -0.008)
+
+        gj_j = (ec_j / 2.4) * _rect_torsion_j(col_j_size, col_j_size)
+        as_j = as_col * jspec.rebar_ratio_boost
+        _create_rc_fiber_section(next_sec_tag, next_mat_tag, 2, col_j_size, col_j_size, as_j, gj_j, is_column=True)
+        ops.beamIntegration("Lobatto", next_int_tag, next_sec_tag, 3)
+        jacket_int_tags[story_j] = (next_int_tag, col_j_size)
+
+        h_j = building.story_heights[story_j - 1]
+        added_area = (col_j_size**2) - (building.col_size_m**2)
+        jacket_concrete_m3 += added_area * h_j * (nx * ny)
+
+        next_mat_tag += 1
+        next_sec_tag += 1
+        next_int_tag += 1
+
+    # Geometric transformations
     ops.geomTransf("PDelta", 1, 1.0, 0.0, 0.0)
     ops.geomTransf("Linear", 2, 0.0, 0.0, 1.0)
 
-    # Yield curvatures (Priestley RC section approximations)
     eps_y_rebar = building.rebar_fy_kpa / REBAR_E_KPA
-    phi_y_col = 2.1 * eps_y_rebar / building.col_size_m
+    phi_y_col_base = 2.1 * eps_y_rebar / building.col_size_m
     phi_y_beam_strong = 1.7 * eps_y_rebar / building.beam_h_m
     phi_y_beam_weak = 1.7 * eps_y_rebar / building.beam_w_m
 
@@ -391,7 +549,18 @@ def run_simulation(
 
     # Columns
     for s in range(1, nz):
-        int_tag = col_s1_int_tag if s == 1 else 1
+        if s in jacket_int_tags:
+            int_tag, col_dim = jacket_int_tags[s]
+            is_jacketed = True
+            phi_y_c = 2.1 * eps_y_rebar / col_dim
+            sec_lbl = f"Jacketed RC {int(round(col_dim * 1000))}x{int(round(col_dim * 1000))}mm"
+        else:
+            int_tag = col_s1_int_tag if s == 1 else 1
+            col_dim = building.col_size_m
+            is_jacketed = False
+            phi_y_c = phi_y_col_base
+            sec_lbl = f"RC {int(round(col_dim * 1000))}x{int(round(col_dim * 1000))}mm"
+
         for iy in range(ny):
             for ix in range(nx):
                 ni = node_lookup[(ix, iy, s - 1)]
@@ -405,11 +574,17 @@ def run_simulation(
                         j_id=f"n{nj}",
                         kind="column",
                         story=s,
-                        phi_y_z=phi_y_col,
-                        phi_y_y=phi_y_col,
+                        section_label=sec_lbl,
+                        section_w_m=round(col_dim, 4),
+                        section_h_m=round(col_dim, 4),
+                        jacketed=is_jacketed,
+                        phi_y_z=phi_y_c,
+                        phi_y_y=phi_y_c,
                     )
                 )
                 ele_tag += 1
+
+    beam_lbl = f"RC Beam {int(round(building.beam_w_m * 1000))}x{int(round(building.beam_h_m * 1000))}mm"
 
     # Beams along X
     for s in range(1, nz):
@@ -430,6 +605,9 @@ def run_simulation(
                                 j_id=f"n{b}",
                                 kind="beam",
                                 story=s,
+                                section_label=beam_lbl,
+                                section_w_m=building.beam_w_m,
+                                section_h_m=building.beam_h_m,
                                 phi_y_z=phi_y_beam_weak,
                                 phi_y_y=phi_y_beam_strong,
                             )
@@ -445,6 +623,9 @@ def run_simulation(
                             j_id=f"n{nj}",
                             kind="beam",
                             story=s,
+                            section_label=beam_lbl,
+                            section_w_m=building.beam_w_m,
+                            section_h_m=building.beam_h_m,
                             phi_y_z=phi_y_beam_weak,
                             phi_y_y=phi_y_beam_strong,
                         )
@@ -470,6 +651,9 @@ def run_simulation(
                                 j_id=f"n{b}",
                                 kind="beam",
                                 story=s,
+                                section_label=beam_lbl,
+                                section_w_m=building.beam_w_m,
+                                section_h_m=building.beam_h_m,
                                 phi_y_z=phi_y_beam_weak,
                                 phi_y_y=phi_y_beam_strong,
                             )
@@ -485,6 +669,9 @@ def run_simulation(
                             j_id=f"n{nj}",
                             kind="beam",
                             story=s,
+                            section_label=beam_lbl,
+                            section_w_m=building.beam_w_m,
+                            section_h_m=building.beam_h_m,
                             phi_y_z=phi_y_beam_weak,
                             phi_y_y=phi_y_beam_strong,
                         )
@@ -492,7 +679,7 @@ def run_simulation(
                     ele_tag += 1
 
     # Steel concentric braces
-    brace_records, steel_mass_kg, estimated_cost_usd = add_steel_braces(
+    brace_records, steel_mass_kg, steel_cost_usd = add_steel_braces(
         building=building,
         braces=braces_list,
         node_lookup=node_lookup,
@@ -502,7 +689,18 @@ def run_simulation(
     )
     members.extend(brace_records)
 
-    # Static gravity analysis (engages PDelta axial loads on columns before shaking)
+    # Viscous fluid dampers
+    damper_records, damper_count, damper_cost_usd, damper_carbon_kg = add_viscous_dampers(
+        building=building,
+        dampers=dampers_list,
+        node_lookup=node_lookup,
+        midspan_nodes=midspan_nodes,
+        start_ele_tag=ele_tag + 1000,
+        start_mat_tag=9500,
+    )
+    members.extend(damper_records)
+
+    # Static gravity analysis
     ops.timeSeries("Constant", 10)
     ops.pattern("Plain", 10, 10)
     for s in range(1, nz):
@@ -521,26 +719,38 @@ def run_simulation(
         raise RuntimeError("Static gravity step failed to converge")
     ops.loadConst("-time", 0.0)
 
-    # Eigenvalue analysis (modes 1 & 2) for fundamental period and 5% Rayleigh damping
+    # Eigenvalue analysis (modes 1 & 2) for T1 and 5% Rayleigh damping
     t1_sec, omega1, omega2 = _solve_eigen_frequencies()
     zeta = 0.05
     alpha_m = zeta * (2.0 * omega1 * omega2) / (omega1 + omega2)
     beta_k = zeta * 2.0 / (omega1 + omega2)
 
-    # Dynamic seismic excitation
+    # Dynamic seismic excitation (100% / 30% bi-directional rule)
     dt = ground_motion.dt
-    _, accel_mps2 = generate_ground_motion(ground_motion)
-    n_steps = len(accel_mps2)
+    _, accel_primary = generate_ground_motion(ground_motion)
+    n_steps = len(accel_primary)
 
-    ops.timeSeries("Path", 1, "-dt", dt, "-values", *accel_mps2.tolist())
-    if excitation_axis == "X":
-        ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
-    elif excitation_axis == "Y":
-        ops.pattern("UniformExcitation", 1, 2, "-accel", 1)
+    is_y_primary = abs((excitation_angle_deg % 180.0) - 90.0) < 1e-3
+    if bidirectional:
+        gm_orth = ground_motion.model_copy(update={"seed": ground_motion.seed + 101})
+        _, accel_orth = generate_ground_motion(gm_orth)
+        accel_minor = 0.30 * accel_orth
+        if is_y_primary:
+            ops.timeSeries("Path", 1, "-dt", dt, "-values", *accel_minor.tolist())
+            ops.timeSeries("Path", 2, "-dt", dt, "-values", *accel_primary.tolist())
+            ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
+            ops.pattern("UniformExcitation", 2, 2, "-accel", 2)
+        else:
+            ops.timeSeries("Path", 1, "-dt", dt, "-values", *accel_primary.tolist())
+            ops.timeSeries("Path", 2, "-dt", dt, "-values", *accel_minor.tolist())
+            ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
+            ops.pattern("UniformExcitation", 2, 2, "-accel", 2)
     else:
-        ops.timeSeries("Path", 2, "-dt", dt, "-values", *(0.3 * accel_mps2).tolist())
-        ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
-        ops.pattern("UniformExcitation", 2, 2, "-accel", 2)
+        ops.timeSeries("Path", 1, "-dt", dt, "-values", *accel_primary.tolist())
+        if excitation_axis == "Y" or is_y_primary:
+            ops.pattern("UniformExcitation", 1, 2, "-accel", 1)
+        else:
+            ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
 
     ops.wipeAnalysis()
     ops.constraints("Transformation")
@@ -554,15 +764,22 @@ def run_simulation(
 
     # Tracking structures
     story_drifts_pct: dict[int, float] = {s: 0.0 for s in range(1, n_stories + 1)}
+    story_drifts_x_pct: dict[int, float] = {s: 0.0 for s in range(1, n_stories + 1)}
+    story_drifts_y_pct: dict[int, float] = {s: 0.0 for s in range(1, n_stories + 1)}
+    max_torsion_ratio = 1.0
+    peak_base_shear_kn = 0.0
+
     all_node_tags = [int(n["id"][1:]) for n in static_nodes]
+    base_node_tags = story_nodes[0]
+    roof_master_tag = node_lookup[(center_ix, center_iy, n_stories)]
     corner_grid = sorted({(0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1)})
     stride = max(1, round((1.0 / 15.0) / dt))
     frames: list[dict[str, Any]] = []
+    hysteresis: list[dict[str, Any]] = []
 
     converged = True
     convergence_recoveries = 0
 
-    # Record initial t=0 frame
     frames.append(
         {
             "t": 0.0,
@@ -570,6 +787,7 @@ def run_simulation(
             "max_story_drift_pct": 0.0,
         }
     )
+    hysteresis.append({"t": 0.0, "ag_g": 0.0, "roof_drift_pct": 0.0, "base_shear_kn": 0.0})
 
     for step_idx in range(n_steps):
         ok, rec = _analyze_step_with_recovery(dt)
@@ -578,7 +796,6 @@ def run_simulation(
             converged = False
             break
 
-        # Sample perimeter corner nodes once per story for X and Y interstory drift (handles torsion)
         corner_disp = {
             (ix, iy, s): ops.nodeDisp(node_lookup[(ix, iy, s)])
             for s in range(1, n_stories + 1)
@@ -587,7 +804,8 @@ def run_simulation(
         step_max_drift_pct = 0.0
         for s in range(1, n_stories + 1):
             h_s = building.story_heights[s - 1]
-            max_story_s_drift = 0.0
+            dx_vals: list[float] = []
+            dy_vals: list[float] = []
             for ix, iy in corner_grid:
                 d_top = corner_disp[(ix, iy, s)]
                 if s == 1:
@@ -596,18 +814,34 @@ def run_simulation(
                     d_bot = corner_disp[(ix, iy, s - 1)]
                     dx = abs(d_top[0] - d_bot[0])
                     dy = abs(d_top[1] - d_bot[1])
-                drift_pct = (max(dx, dy) / h_s) * 100.0
-                if drift_pct > max_story_s_drift:
-                    max_story_s_drift = drift_pct
-            if max_story_s_drift > story_drifts_pct[s]:
-                story_drifts_pct[s] = max_story_s_drift
-            if max_story_s_drift > step_max_drift_pct:
-                step_max_drift_pct = max_story_s_drift
+                dx_vals.append(dx)
+                dy_vals.append(dy)
+
+            max_dx = max(dx_vals)
+            max_dy = max(dy_vals)
+            avg_dx = sum(dx_vals) / len(dx_vals)
+            avg_dy = sum(dy_vals) / len(dy_vals)
+            if avg_dx > 0.002:
+                max_torsion_ratio = max(max_torsion_ratio, max_dx / avg_dx)
+            if avg_dy > 0.002:
+                max_torsion_ratio = max(max_torsion_ratio, max_dy / avg_dy)
+
+            drift_x = (max_dx / h_s) * 100.0
+            drift_y = (max_dy / h_s) * 100.0
+            drift_s = max(drift_x, drift_y)
+            if drift_x > story_drifts_x_pct[s]:
+                story_drifts_x_pct[s] = drift_x
+            if drift_y > story_drifts_y_pct[s]:
+                story_drifts_y_pct[s] = drift_y
+            if drift_s > story_drifts_pct[s]:
+                story_drifts_pct[s] = drift_s
+            if drift_s > step_max_drift_pct:
+                step_max_drift_pct = drift_s
 
         # Evaluate member end demands / yielding every 2 steps (0.04s) and on final step
         if step_idx % 2 == 0 or step_idx == n_steps - 1:
             for rec_m in members:
-                if rec_m.kind == "brace":
+                if rec_m.kind in ("brace", "damper"):
                     def_val = ops.eleResponse(rec_m.ele_tag, "basicDeformation")
                     if not def_val:
                         def_val = ops.eleResponse(rec_m.ele_tag, "deformation")
@@ -616,47 +850,84 @@ def run_simulation(
                 else:
                     d1 = ops.eleResponse(rec_m.ele_tag, "section", 1, "deformation")
                     d3 = ops.eleResponse(rec_m.ele_tag, "section", 3, "deformation")
-                    # 3D Fiber section deformation: [eps_axial, kappa_z, kappa_y, twist]
                     r1 = max(abs(d1[1]) / rec_m.phi_y_z, abs(d1[2]) / rec_m.phi_y_y)
                     r3 = max(abs(d3[1]) / rec_m.phi_y_z, abs(d3[2]) / rec_m.phi_y_y)
                     ratio = max(r1, r3)
                 if ratio > rec_m.max_demand_ratio:
                     rec_m.max_demand_ratio = ratio
 
-        # Save downsampled ~15 fps frame for Three.js playback
+        # Save downsampled ~15 fps frame and base-shear hysteresis point
         if (step_idx + 1) % stride == 0 or step_idx == n_steps - 1:
+            t_cur = round((step_idx + 1) * dt, 4)
             disp_map = {
                 f"n{n_tag}": [round(float(v), 5) for v in ops.nodeDisp(n_tag)[:3]]
                 for n_tag in all_node_tags
             }
             frames.append(
                 {
-                    "t": round((step_idx + 1) * dt, 4),
+                    "t": t_cur,
                     "disp": disp_map,
                     "max_story_drift_pct": round(step_max_drift_pct, 4),
                 }
             )
 
+            ops.reactions()
+            fx_sum = sum(float(ops.nodeReaction(bn, 1)) for bn in base_node_tags)
+            fy_sum = sum(float(ops.nodeReaction(bn, 2)) for bn in base_node_tags)
+            shear_mag = math.hypot(fx_sum, fy_sum)
+            if shear_mag > peak_base_shear_kn:
+                peak_base_shear_kn = shear_mag
+
+            roof_d = ops.nodeDisp(roof_master_tag)
+            if is_y_primary:
+                signed_shear = -fy_sum
+                roof_drift_pct = (float(roof_d[1]) / total_height) * 100.0
+            else:
+                signed_shear = -fx_sum
+                roof_drift_pct = (float(roof_d[0]) / total_height) * 100.0
+
+            hysteresis.append(
+                {
+                    "t": t_cur,
+                    "ag_g": round(float(accel_primary[step_idx]) / 9.81, 4),
+                    "roof_drift_pct": round(roof_drift_pct, 4),
+                    "base_shear_kn": round(signed_shear, 2),
+                }
+            )
+
     story_drifts_rounded = {s: round(v, 4) for s, v in story_drifts_pct.items()}
+    story_drifts_x_rounded = {s: round(v, 4) for s, v in story_drifts_x_pct.items()}
+    story_drifts_y_rounded = {s: round(v, 4) for s, v in story_drifts_y_pct.items()}
     max_drift_pct = round(max(story_drifts_pct.values(), default=0.0), 4)
     passes_code = converged and (max_drift_pct <= BCP_2021_DRIFT_LIMIT_PCT)
+    torsional_irregularity = max_torsion_ratio > 1.20
 
     max_ductility = max((m.max_demand_ratio for m in members), default=0.0)
     plastic_hinge_elements: list[dict[str, Any]] = []
     static_members: list[dict[str, Any]] = []
 
     for m in members:
-        yielded = m.max_demand_ratio >= 1.0
-        static_members.append(
-            {
-                "id": m.elem_id,
-                "i": m.i_id,
-                "j": m.j_id,
-                "kind": m.kind,
-                "story": m.story,
-                "yielded": yielded,
-            }
-        )
+        yielded = (m.max_demand_ratio >= 1.0) if m.kind != "damper" else False
+        entry: dict[str, Any] = {
+            "id": m.elem_id,
+            "i": m.i_id,
+            "j": m.j_id,
+            "kind": m.kind,
+            "story": m.story,
+            "yielded": yielded,
+            "section_label": m.section_label,
+            "demand_ratio": round(m.max_demand_ratio, 3),
+        }
+        if m.jacketed:
+            entry["jacketed"] = True
+        if m.section_w_m is not None:
+            entry["section_w_m"] = m.section_w_m
+        if m.section_h_m is not None:
+            entry["section_h_m"] = m.section_h_m
+        if m.spec:
+            entry["spec"] = m.spec
+        static_members.append(entry)
+
         if yielded and m.kind in ("column", "beam"):
             plastic_hinge_elements.append(
                 {
@@ -667,6 +938,25 @@ def run_simulation(
             )
 
     plastic_hinge_elements.sort(key=lambda item: item["demand_ratio"], reverse=True)
+
+    # Bill of Quantities & Embodied Carbon
+    steel_carbon_kg = steel_mass_kg * STEEL_CARBON_KG_PER_KG
+    jacket_cost_usd = jacket_concrete_m3 * JACKET_COST_USD_PER_M3
+    jacket_carbon_kg = jacket_concrete_m3 * JACKET_CARBON_KG_PER_M3
+    total_cost_usd = steel_cost_usd + damper_cost_usd + jacket_cost_usd
+    total_carbon_kg = steel_carbon_kg + damper_carbon_kg + jacket_carbon_kg
+
+    boq = {
+        "steel_kg": round(steel_mass_kg, 2),
+        "steel_cost_usd": round(steel_cost_usd, 2),
+        "damper_units": damper_count,
+        "damper_cost_usd": round(damper_cost_usd, 2),
+        "jacket_concrete_m3": round(jacket_concrete_m3, 3),
+        "jacket_cost_usd": round(jacket_cost_usd, 2),
+        "total_cost_usd": round(total_cost_usd, 2),
+        "embodied_carbon_kg_co2e": round(total_carbon_kg, 2),
+    }
+
     runtime_sec = round(time.perf_counter() - t_start, 3)
 
     return SimulationResult(
@@ -683,10 +973,22 @@ def run_simulation(
         max_ductility_ratio=round(max_ductility, 3),
         plastic_hinge_elements=plastic_hinge_elements,
         retrofit_steel_mass_kg=round(steel_mass_kg, 2),
-        estimated_retrofit_cost_usd=round(estimated_cost_usd, 2),
+        estimated_retrofit_cost_usd=round(total_cost_usd, 2),
+        excitation_angle_deg=excitation_angle_deg,
+        bidirectional=bidirectional,
+        peak_base_shear_kn=round(peak_base_shear_kn, 2),
+        story_drifts_x_pct=story_drifts_x_rounded,
+        story_drifts_y_pct=story_drifts_y_rounded,
+        max_torsion_ratio=round(max_torsion_ratio, 3),
+        torsional_irregularity=torsional_irregularity,
+        damper_count=damper_count,
+        jacket_concrete_m3=round(jacket_concrete_m3, 3),
+        embodied_carbon_kg_co2e=round(total_carbon_kg, 2),
+        boq=boq,
         telemetry={
             "nodes": static_nodes,
             "members": static_members,
             "frames": frames,
+            "hysteresis": hysteresis,
         },
     )
