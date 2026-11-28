@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SeismicGuard — Autonomous 3D Seismic Retrofit Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Full-bleed 3D WebGL Viewport -->
+  <div id="viewport-wrap">
+    <canvas id="viewport"></canvas>
+  </div>
+
+  <!-- Top-Center Floating Telemetry Pill -->
+  <header class="top-pill glass-panel">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">SEISMICGUARD</span>
+      <span class="brand-sub">OpenSeesPy · OpenBIM · Google ADK</span>
+    </div>
+    <div class="top-divider"></div>
+    <div id="active-context-label" class="mono-sm">Loading catalog...</div>
+    <div class="top-divider"></div>
+    <div id="health-badges" class="health-badges">
+      <span id="badge-solver" class="chip chip-neutral">SOLVER</span>
+      <span id="badge-db" class="chip chip-neutral">DB</span>
+      <span id="badge-gemini" class="chip chip-neutral">GEMINI</span>
+    </div>
+  </header>
+
+  <!-- Slim Left HUD Rail -->
+  <aside class="hud-rail hud-left glass-panel">
+    <div class="rail-section">
+      <div class="section-label">STRUCTURE SOURCE</div>
+      <div class="segmented" role="tablist">
+        <button id="tab-archetype" class="seg-btn active" type="button">Archetype</button>
+        <button id="tab-ifc" class="seg-btn" type="button">OpenBIM (.ifc)</button>
+      </div>
+
+      <div id="panel-archetype" class="source-panel">
+        <select id="select-archetype" class="hud-select"></select>
+        <div id="archetype-meta" class="meta-box mono-xs"></div>
+      </div>
+
+      <div id="panel-ifc" class="source-panel hidden">
+        <div id="ifc-dropzone" class="dropzone" tabindex="0">
+          <input id="ifc-file-input" type="file" accept=".ifc" hidden />
+          <div class="dropzone-title">Drop <code>.ifc</code> file or click to browse</div>
+          <div class="dropzone-sub">IFC4 / IFC2X3 structural columns &amp; beams</div>
+        </div>
+        <button id="btn-sample-ifc" class="btn btn-subtle" type="button">Load Sample Lahore IFC4</button>
+        <div id="ifc-badges" class="ifc-badges hidden"></div>
+      </div>
+    </div>
+
+    <div class="rail-section">
+      <div class="section-label">SEISMIC SCENARIO</div>
+      <select id="select-gm" class="hud-select"></select>
+      <div id="gm-meta" class="meta-box mono-xs"></div>
+    </div>
+
+    <div class="rail-section action-stack">
+      <button id="btn-launch-agent" class="btn btn-primary" type="button">
+        Launch Autonomous Retrofit Agent
+      </button>
+      <button id="btn-quick-compare" class="btn btn-secondary" type="button">
+        Quick Physics Compare
+      </button>
+      <div id="run-progress" class="progress-note hidden"></div>
+    </div>
+
+    <div class="rail-section sessions-section">
+      <div class="section-header">
+        <span class="section-label">PERSISTED SESSIONS</span>
+        <button id="btn-refresh-sessions" class="icon-btn" type="button" title="Refresh sessions">&#x21bb;</button>
+      </div>
+      <div id="sessions-list" class="sessions-list"></div>
+    </div>
+  </aside>
+
+  <!-- Slim Right HUD Rail -->
+  <aside class="hud-rail hud-right glass-panel">
+    <div class="rail-section">
+      <div class="section-header">
+        <span class="section-label">BCP-2021 COMPLIANCE</span>
+        <span id="status-pill" class="status-pill status-idle">IDLE</span>
+      </div>
+      <div class="metrics-strip">
+        <div class="metric-cell">
+          <div class="metric-k">T1</div>
+          <div id="m-t1" class="metric-v mono">—</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-k">PEAK DRIFT</div>
+          <div id="m-drift" class="metric-v mono">—</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-k">HINGES</div>
+          <div id="m-hinges" class="metric-v mono">—</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-k">STEEL</div>
+          <div id="m-steel" class="metric-v mono">—</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-k">COST</div>
+          <div id="m-cost" class="metric-v mono">—</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="rail-section">
+      <div class="section-header">
+        <span class="section-label">INTERSTORY DRIFT (%)</span>
+        <span class="mono-xs muted">Limit: 2.0%</span>
+      </div>
+      <div id="drift-chart" class="drift-chart">
+        <div class="empty-hint">Run a simulation to inspect story drifts.</div>
+      </div>
+    </div>
+
+    <div class="rail-section trace-section">
+      <div class="section-header">
+        <span class="section-label">ADK AGENT TRACE</span>
+        <span id="trace-count" class="mono-xs muted">0 events</span>
+      </div>
+      <div id="trace-log" class="trace-log">
+        <div class="empty-hint">Ready for autonomous optimization or quick compare.</div>
+      </div>
+    </div>
+
+    <details id="report-details" class="report-details hidden">
+      <summary class="report-summary">Final Engineering Report</summary>
+      <div id="report-body" class="report-body"></div>
+    </details>
+  </aside>
+
+  <!-- Bottom-Center Playback & Instant Compare Dock -->
+  <footer class="bottom-dock glass-panel">
+    <div id="compare-bar" class="compare-bar">
+      <span class="mono-xs muted">NO RUNS LOADED</span>
+    </div>
+    <div class="playback-bar">
+      <button id="btn-play" class="play-btn" type="button" disabled>Play</button>
+      <input id="scrubber" class="scrubber" type="range" min="0" max="1000" value="0" disabled />
+      <span id="time-readout" class="mono-xs time-readout">0.00s / 0.00s</span>
+      <div class="scale-control">
+        <label for="scale-slider" class="mono-xs muted">Scale <span id="scale-val">12x</span></label>
+        <input id="scale-slider" type="range" min="5" max="25" step="1" value="12" />
+      </div>
+      <div class="gm-indicator" title="Live seismic response intensity">
+        <span class="mono-xs muted">SHAKE</span>
+        <div class="shake-track"><div id="shake-fill" class="shake-fill"></div></div>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

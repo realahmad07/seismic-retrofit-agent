@@ -1,18 +1,117 @@
-"""Thread-safe in-memory RunStore separating compact LLM metrics from heavy 3D Three.js telemetry."""
+"""Thread-safe RunStore backed by local SQLite persistence and optional Cloud Firestore."""
 
 from __future__ import annotations
 
+import json
+import os
+import sqlite3
 import threading
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 
-class RunStore:
-    """In-memory thread-safe repository of simulation runs keyed by run_id."""
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
-    def __init__(self) -> None:
+
+class RunStore:
+    """Thread-safe repository of simulation runs with in-memory cache, SQLite persistence, and optional Firestore."""
+
+    def __init__(self, db_path: str = "data/seismicguard.db") -> None:
         self._lock = threading.RLock()
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runs: dict[str, dict[str, Any]] = {}
+
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+        self._load_existing_runs()
+
+        self._firestore_client: Any = None
+        self.db_backend: str = "sqlite"
+        if os.getenv("USE_FIRESTORE", "").strip() == "1":
+            try:
+                from google.cloud import firestore  # type: ignore
+
+                self._firestore_client = firestore.Client()
+                self.db_backend = "firestore"
+            except Exception:
+                self._firestore_client = None
+                self.db_backend = "sqlite"
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    archetype_id TEXT NOT NULL,
+                    ground_motion_id TEXT NOT NULL,
+                    best_run_id TEXT,
+                    best_drift_pct REAL,
+                    best_cost_usd REAL,
+                    passes_code INTEGER NOT NULL DEFAULT 0,
+                    run_count INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    iteration INTEGER NOT NULL,
+                    label TEXT NOT NULL,
+                    building_spec_json TEXT NOT NULL,
+                    ground_motion_id TEXT NOT NULL,
+                    braces_json TEXT NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    telemetry_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_runs_session_iter ON runs (session_id, iteration)"
+            )
+            self._conn.commit()
+
+    def _row_to_run(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "run_id": row["run_id"],
+            "session_id": row["session_id"],
+            "iteration": int(row["iteration"]),
+            "label": row["label"],
+            "building_spec": json.loads(row["building_spec_json"]),
+            "ground_motion_id": row["ground_motion_id"],
+            "braces": json.loads(row["braces_json"]),
+            "summary": json.loads(row["summary_json"]),
+            "telemetry": json.loads(row["telemetry_json"]),
+        }
+
+    def _load_existing_runs(self) -> None:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM runs ORDER BY iteration ASC").fetchall()
+            for row in rows:
+                record = self._row_to_run(row)
+                self.runs[record["run_id"]] = record
+
+    def _mirror_session_to_firestore(self, session_doc: dict[str, Any]) -> None:
+        if self._firestore_client is None:
+            return
+        try:
+            self._firestore_client.collection("seismic_sessions").document(
+                session_doc["session_id"]
+            ).set(session_doc, merge=True)
+        except Exception:
+            # Keep local SQLite authoritative if Firestore network/permissions are unavailable.
+            pass
 
     def save_run(
         self,
@@ -27,10 +126,11 @@ class RunStore:
         telemetry: dict[str, Any],
         run_id: str | None = None,
     ) -> str:
-        """Persist a simulation run and return its run_id."""
+        """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
             resolved_id = run_id or f"run_{iteration}_{uuid4().hex[:8]}"
-            self.runs[resolved_id] = {
+            now = _utc_now_iso()
+            record = {
                 "run_id": resolved_id,
                 "session_id": session_id,
                 "iteration": iteration,
@@ -41,18 +141,113 @@ class RunStore:
                 "summary": summary,
                 "telemetry": telemetry,
             }
+            self.runs[resolved_id] = record
+
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO runs (
+                    run_id, session_id, iteration, label, building_spec_json,
+                    ground_motion_id, braces_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resolved_id,
+                    session_id,
+                    int(iteration),
+                    label,
+                    json.dumps(building_spec),
+                    ground_motion_id,
+                    json.dumps(braces),
+                    json.dumps(summary),
+                    json.dumps(telemetry),
+                    now,
+                ),
+            )
+
+            session_runs = self.list_session_runs(session_id)
+            best = self.get_best_passing_run(session_id)
+            fallback_run = min(
+                session_runs,
+                key=lambda r: float(r["summary"].get("max_drift_pct", float("inf"))),
+            )
+            chosen = best or fallback_run
+            archetype_id = str(building_spec.get("id") or building_spec.get("name") or "custom")
+
+            existing = self._conn.execute(
+                "SELECT created_at FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+
+            best_drift = float(chosen["summary"].get("max_drift_pct", 0.0))
+            best_cost = float(chosen["summary"].get("estimated_retrofit_cost_usd", 0.0))
+            passes_code = 1 if best is not None else 0
+
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO sessions (
+                    session_id, created_at, updated_at, archetype_id, ground_motion_id,
+                    best_run_id, best_drift_pct, best_cost_usd, passes_code, run_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    created_at,
+                    now,
+                    archetype_id,
+                    ground_motion_id,
+                    chosen["run_id"],
+                    best_drift,
+                    best_cost,
+                    passes_code,
+                    len(session_runs),
+                ),
+            )
+            self._conn.commit()
+
+            self._mirror_session_to_firestore(
+                {
+                    "session_id": session_id,
+                    "created_at": created_at,
+                    "updated_at": now,
+                    "archetype_id": archetype_id,
+                    "ground_motion_id": ground_motion_id,
+                    "best_run_id": chosen["run_id"],
+                    "best_drift_pct": best_drift,
+                    "best_cost_usd": best_cost,
+                    "passes_code": bool(passes_code),
+                    "run_count": len(session_runs),
+                    "winning_summary": chosen["summary"],
+                }
+            )
             return resolved_id
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         """Retrieve a full simulation run (including 3D telemetry) by run_id."""
         with self._lock:
-            return self.runs.get(run_id)
+            cached = self.runs.get(run_id)
+            if cached is not None:
+                return cached
+            row = self._conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if row is None:
+                return None
+            record = self._row_to_run(row)
+            self.runs[run_id] = record
+            return record
 
     def list_session_runs(self, session_id: str) -> list[dict[str, Any]]:
         """List all runs recorded for session_id sorted by iteration ascending."""
         with self._lock:
             matches = [r for r in self.runs.values() if r["session_id"] == session_id]
-            matches.sort(key=lambda r: r["iteration"])
+            if not matches:
+                rows = self._conn.execute(
+                    "SELECT * FROM runs WHERE session_id = ? ORDER BY iteration ASC",
+                    (session_id,),
+                ).fetchall()
+                for row in rows:
+                    rec = self._row_to_run(row)
+                    self.runs[rec["run_id"]] = rec
+                    matches.append(rec)
+            matches.sort(key=lambda r: int(r["iteration"]))
             return matches
 
     def get_best_passing_run(self, session_id: str) -> dict[str, Any] | None:
@@ -72,6 +267,28 @@ class RunStore:
                 int(r["iteration"]),
             ),
         )
+
+    def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List persisted past audit sessions from SQLite ordered by most recent first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [
+                {
+                    "session_id": row["session_id"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "archetype_id": row["archetype_id"],
+                    "ground_motion_id": row["ground_motion_id"],
+                    "best_run_id": row["best_run_id"],
+                    "best_drift_pct": row["best_drift_pct"],
+                    "best_cost_usd": row["best_cost_usd"],
+                    "passes_code": bool(row["passes_code"]),
+                    "run_count": int(row["run_count"]),
+                }
+                for row in rows
+            ]
 
 
 run_store = RunStore()
