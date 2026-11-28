@@ -1,4 +1,4 @@
-"""Pydantic v2 schemas for SeismicGuard structural models, retrofits, ground motions, and results."""
+"""Pydantic v2 schemas for SeismicGuard structural models, multi-tech retrofits, ground motions, and results."""
 
 from __future__ import annotations
 
@@ -44,6 +44,86 @@ class BraceSpec(BaseModel):
     area_cm2: float = Field(default=25.0, gt=0.0, description="Cross-sectional area per brace member (cm^2)")
 
 
+class DamperSpec(BaseModel):
+    """Specification for a nonlinear/linear viscous fluid damper installed in a bay."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    axis: Literal["X", "Y"] = Field(..., description="In-plane orientation axis")
+    bay_index: int = Field(..., ge=0, description="0-indexed bay index along the damped axis")
+    grid_line: int = Field(..., ge=0, description="0-indexed frame grid line along the perpendicular axis")
+    pattern: Literal["DIAGONAL", "CHEVRON"] = Field(
+        default="DIAGONAL",
+        description="Damper mounting configuration",
+    )
+    damping_coeff_kns_m: float = Field(
+        default=650.0,
+        gt=0.0,
+        description="Viscous damping coefficient Cd (kN*s/m)",
+    )
+    alpha: float = Field(
+        default=1.0,
+        ge=0.5,
+        le=1.0,
+        description="Velocity exponent (0.5-1.0; default 1.0 for linear viscous stability)",
+    )
+    strut_stiffness_kn_m: float = Field(
+        default=120000.0,
+        gt=0.0,
+        description="In-series steel mounting strut axial stiffness K (kN/m)",
+    )
+
+
+class ColumnJacketSpec(BaseModel):
+    """Specification for RC column jacketing on all columns of a target story."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    added_thickness_m: float = Field(
+        default=0.10,
+        gt=0.0,
+        le=0.5,
+        description="Added concrete jacket thickness per face (m), enlarging column width and depth by 2*t",
+    )
+    concrete_fc_kpa: float = Field(
+        default=32000.0,
+        gt=1000.0,
+        description="High-strength confined jacket concrete compressive strength f'c (kPa)",
+    )
+    rebar_ratio_boost: float = Field(
+        default=1.5,
+        ge=1.0,
+        le=5.0,
+        description="Multiplier on longitudinal column reinforcement area",
+    )
+
+
+class RetrofitConstraints(BaseModel):
+    """Architectural, budget, foundation, and performance constraints for retrofit optimization."""
+
+    forbid_story1_braces: bool = Field(
+        default=False,
+        description="If True, prohibits diagonal/X/chevron steel braces on Story 1 (open ground floor)",
+    )
+    max_budget_usd: float | None = Field(default=None, gt=0.0)
+    max_base_shear_ratio: float | None = Field(
+        default=None,
+        gt=0.0,
+        description="Optional foundation shear cap relative to baseline peak base shear",
+    )
+    target_drift_pct: float = Field(
+        default=2.0,
+        gt=0.0,
+        description="Target interstory drift limit % (2.0% Life Safety, 1.0% Immediate Occupancy)",
+    )
+
+
+class RetrofitPlan(BaseModel):
+    """Combined multi-technology seismic retrofit plan."""
+
+    braces: list[BraceSpec] = Field(default_factory=list)
+    dampers: list[DamperSpec] = Field(default_factory=list)
+    jackets: list[ColumnJacketSpec] = Field(default_factory=list)
+
+
 class GroundMotionSpec(BaseModel):
     """Synthetic non-stationary seismic ground motion specification."""
 
@@ -57,7 +137,7 @@ class GroundMotionSpec(BaseModel):
 
 
 class SimulationResult(BaseModel):
-    """Complete nonlinear time-history simulation output and Three.js telemetry."""
+    """Complete nonlinear time-history simulation output, BOQ, and Three.js telemetry."""
 
     archetype_id: str
     ground_motion_id: str
@@ -73,4 +153,15 @@ class SimulationResult(BaseModel):
     plastic_hinge_elements: list[dict[str, Any]] = Field(default_factory=list)
     retrofit_steel_mass_kg: float = Field(default=0.0, ge=0.0)
     estimated_retrofit_cost_usd: float = Field(default=0.0, ge=0.0)
+    excitation_angle_deg: float = Field(default=0.0)
+    bidirectional: bool = Field(default=True)
+    peak_base_shear_kn: float = Field(default=0.0, ge=0.0)
+    story_drifts_x_pct: dict[int, float] = Field(default_factory=dict)
+    story_drifts_y_pct: dict[int, float] = Field(default_factory=dict)
+    max_torsion_ratio: float = Field(default=1.0, ge=0.0)
+    torsional_irregularity: bool = Field(default=False)
+    damper_count: int = Field(default=0, ge=0)
+    jacket_concrete_m3: float = Field(default=0.0, ge=0.0)
+    embodied_carbon_kg_co2e: float = Field(default=0.0, ge=0.0)
+    boq: dict[str, Any] = Field(default_factory=dict)
     telemetry: dict[str, Any] = Field(default_factory=dict)

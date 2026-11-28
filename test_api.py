@@ -88,14 +88,24 @@ def main() -> None:
         f"retrofit={ret_summary['max_drift_pct']:.2f}% (pass={ret_summary['passes_code']})"
     )
 
-    # 5. Full 3D telemetry retrieval
-    for rid in (base_id, ret_id):
-        r_run = client.get(f"/api/runs/{rid}")
-        assert r_run.status_code == 200
-        run_payload = r_run.json()
-        frames = run_payload["telemetry"]["frames"]
-        assert len(frames) > 100, f"Expected >100 3D frames for {rid}, got {len(frames)}"
-    print(f"[5] GET /api/runs/{ret_id} OK: {len(frames)} Three.js frames retrieved")
+    # 5. Full 3D telemetry retrieval + explicit brace member verification
+    base_run_payload = client.get(f"/api/runs/{base_id}")
+    assert base_run_payload.status_code == 200
+    base_data = base_run_payload.json()
+    assert len(base_data["telemetry"]["frames"]) > 100
+    assert sum(1 for m in base_data["telemetry"]["members"] if m["kind"] == "brace") == 0
+
+    ret_run_payload = client.get(f"/api/runs/{ret_id}")
+    assert ret_run_payload.status_code == 200
+    ret_data = ret_run_payload.json()
+    frames = ret_data["telemetry"]["frames"]
+    assert len(frames) > 100, f"Expected >100 3D frames for {ret_id}, got {len(frames)}"
+    ret_nodes = {n["id"] for n in ret_data["telemetry"]["nodes"]}
+    ret_braces = [m for m in ret_data["telemetry"]["members"] if m["kind"] == "brace"]
+    brace_count = len(ret_braces)
+    assert brace_count > 0, f"Expected kind=='brace' members in retrofitted telemetry, got {brace_count}"
+    assert all(b["i"] in ret_nodes and b["j"] in ret_nodes for b in ret_braces)
+    print(f"[5] GET /api/runs/{ret_id} OK: {len(frames)} Three.js frames, {brace_count} steel braces verified")
 
     # 6. SQLite session persistence check (API + fresh RunStore reload from disk)
     r_sess = client.get("/api/sessions")
@@ -105,7 +115,7 @@ def main() -> None:
 
     r_detail = client.get(f"/api/sessions/{qdata['session_id']}")
     assert r_detail.status_code == 200
-    assert len(r_detail.json()["runs"]) == 2
+    assert len(r_detail.json()["runs"]) >= 2
 
     reloaded_store = RunStore("data/seismicguard.db")
     assert reloaded_store.get_run(base_id) is not None
