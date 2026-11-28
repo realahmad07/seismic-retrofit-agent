@@ -7,9 +7,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal, Sequence
 
+import numpy as np
 import openseespy.opensees as ops
 
 from engine.archetypes import generate_ground_motion
+from engine.spectrum import compute_response_spectrum, interpolate_sa
 from engine.schemas import (
     BraceSpec,
     BuildingSpec,
@@ -126,9 +128,13 @@ def _bay_corner_nodes(
 
     if axis == "X":
         if bay_index >= len(building.x_bays):
-            raise ValueError(f"X bay_index {bay_index} out of range 0..{len(building.x_bays) - 1}")
+            raise ValueError(
+                f"X bay_index {bay_index} out of range 0..{len(building.x_bays) - 1}"
+            )
         if grid_line > len(building.y_bays):
-            raise ValueError(f"Y grid_line {grid_line} out of range 0..{len(building.y_bays)}")
+            raise ValueError(
+                f"Y grid_line {grid_line} out of range 0..{len(building.y_bays)}"
+            )
         ix, iy = bay_index, grid_line
         return (
             node_lookup[(ix, iy, s_bot)],
@@ -138,9 +144,13 @@ def _bay_corner_nodes(
         )
 
     if bay_index >= len(building.y_bays):
-        raise ValueError(f"Y bay_index {bay_index} out of range 0..{len(building.y_bays) - 1}")
+        raise ValueError(
+            f"Y bay_index {bay_index} out of range 0..{len(building.y_bays) - 1}"
+        )
     if grid_line > len(building.x_bays):
-        raise ValueError(f"X grid_line {grid_line} out of range 0..{len(building.x_bays)}")
+        raise ValueError(
+            f"X grid_line {grid_line} out of range 0..{len(building.x_bays)}"
+        )
     ix, iy = grid_line, bay_index
     return (
         node_lookup[(ix, iy, s_bot)],
@@ -162,7 +172,9 @@ def add_steel_braces(
     if not braces:
         return [], 0.0, 0.0
 
-    ops.uniaxialMaterial("Steel02", brace_mat_tag, BRACE_FY_KPA, BRACE_E_KPA, 0.01, 18.0, 0.925, 0.15)
+    ops.uniaxialMaterial(
+        "Steel02", brace_mat_tag, BRACE_FY_KPA, BRACE_E_KPA, 0.01, 18.0, 0.925, 0.15
+    )
     eps_y_brace = BRACE_FY_KPA / BRACE_E_KPA
 
     records: list[_MemberRecord] = []
@@ -171,7 +183,12 @@ def add_steel_braces(
 
     for b_idx, brace in enumerate(braces):
         bl, br, tl, tr = _bay_corner_nodes(
-            building, brace.story, brace.axis, brace.bay_index, brace.grid_line, node_lookup
+            building,
+            brace.story,
+            brace.axis,
+            brace.bay_index,
+            brace.grid_line,
+            node_lookup,
         )
         area_m2 = brace.area_cm2 * 1e-4
 
@@ -210,7 +227,11 @@ def add_steel_braces(
                     kind="brace",
                     story=brace.story,
                     section_label=f"Steel {pat_label} {brace.area_cm2:g}cm2",
-                    spec={"pattern": brace.pattern, "area_cm2": brace.area_cm2, "axis": brace.axis},
+                    spec={
+                        "pattern": brace.pattern,
+                        "area_cm2": brace.area_cm2,
+                        "axis": brace.axis,
+                    },
                     length_m=length_m,
                     eps_y=eps_y_brace,
                 )
@@ -240,7 +261,12 @@ def add_viscous_dampers(
 
     for d_idx, damper in enumerate(dampers):
         bl, br, tl, tr = _bay_corner_nodes(
-            building, damper.story, damper.axis, damper.bay_index, damper.grid_line, node_lookup
+            building,
+            damper.story,
+            damper.axis,
+            damper.bay_index,
+            damper.grid_line,
+            node_lookup,
         )
 
         if damper.pattern == "DIAGONAL":
@@ -264,9 +290,13 @@ def add_viscous_dampers(
             cd_mat = damper.damping_coeff_kns_m * (length_m**damper.alpha)
 
             try:
-                ops.uniaxialMaterial("ViscousDamper", mat_tag, k_mat, cd_mat, damper.alpha)
+                ops.uniaxialMaterial(
+                    "ViscousDamper", mat_tag, k_mat, cd_mat, damper.alpha
+                )
             except Exception:
-                ops.uniaxialMaterial("Viscous", mat_tag, damper.damping_coeff_kns_m * length_m, 1.0)
+                ops.uniaxialMaterial(
+                    "Viscous", mat_tag, damper.damping_coeff_kns_m * length_m, 1.0
+                )
 
             ops.element("truss", ele_tag, ni, nj, 1.0, mat_tag)
             unit_count += 1
@@ -317,7 +347,9 @@ def _advance_substep(sub_dt: float, depth: int, max_depth: int = 3) -> bool:
         return False
 
     half_dt = 0.5 * sub_dt
-    return _advance_substep(half_dt, depth + 1, max_depth) and _advance_substep(half_dt, depth + 1, max_depth)
+    return _advance_substep(half_dt, depth + 1, max_depth) and _advance_substep(
+        half_dt, depth + 1, max_depth
+    )
 
 
 def _analyze_step_with_recovery(dt: float) -> tuple[bool, int]:
@@ -361,6 +393,9 @@ def run_simulation(
     retrofit_plan: RetrofitPlan | None = None,
     excitation_angle_deg: float = 0.0,
     bidirectional: bool = True,
+    site_class: str = "D",
+    aftershock: bool = False,
+    record_telemetry: bool = True,
 ) -> SimulationResult:
     """Build and run a 3D nonlinear OpenSeesPy simulation with multi-tech retrofits and 2D shaking."""
     t_start = time.perf_counter()
@@ -424,12 +459,30 @@ def run_simulation(
     chevron_items: list[tuple[Literal["X", "Y"], int, int, int]] = []
     for brace in braces_list:
         if brace.pattern == "CHEVRON":
-            _bay_corner_nodes(building, brace.story, brace.axis, brace.bay_index, brace.grid_line, node_lookup)
-            chevron_items.append((brace.axis, brace.story, brace.bay_index, brace.grid_line))
+            _bay_corner_nodes(
+                building,
+                brace.story,
+                brace.axis,
+                brace.bay_index,
+                brace.grid_line,
+                node_lookup,
+            )
+            chevron_items.append(
+                (brace.axis, brace.story, brace.bay_index, brace.grid_line)
+            )
     for damper in dampers_list:
         if damper.pattern == "CHEVRON":
-            _bay_corner_nodes(building, damper.story, damper.axis, damper.bay_index, damper.grid_line, node_lookup)
-            chevron_items.append((damper.axis, damper.story, damper.bay_index, damper.grid_line))
+            _bay_corner_nodes(
+                building,
+                damper.story,
+                damper.axis,
+                damper.bay_index,
+                damper.grid_line,
+                node_lookup,
+            )
+            chevron_items.append(
+                (damper.axis, damper.story, damper.bay_index, damper.grid_line)
+            )
 
     for axis_c, story_c, bay_c, grid_c in chevron_items:
         key = (axis_c, story_c, bay_c, grid_c)
@@ -474,25 +527,46 @@ def run_simulation(
     epsu = -0.006
 
     ops.uniaxialMaterial("Concrete01", 1, fpc, epsc0, fpcu, epsu)
-    ops.uniaxialMaterial("Steel02", 2, building.rebar_fy_kpa, REBAR_E_KPA, 0.015, 18.0, 0.925, 0.15)
+    ops.uniaxialMaterial(
+        "Steel02", 2, building.rebar_fy_kpa, REBAR_E_KPA, 0.015, 18.0, 0.925, 0.15
+    )
 
     g_mod = ec_kpa / 2.4
     j_col = _rect_torsion_j(building.col_size_m, building.col_size_m)
     gj_col = g_mod * j_col
     as_col = 0.020 * (building.col_size_m**2)
-    _create_rc_fiber_section(1, 1, 2, building.col_size_m, building.col_size_m, as_col, gj_col, is_column=True)
+    _create_rc_fiber_section(
+        1,
+        1,
+        2,
+        building.col_size_m,
+        building.col_size_m,
+        as_col,
+        gj_col,
+        is_column=True,
+    )
     ops.beamIntegration("Lobatto", 1, 1, 3)
 
     # Ground-floor soft-story column section (overridden if Story 1 is jacketed)
     col_s1_int_tag = 1
-    if not math.isclose(building.soft_story_factor, 1.0, rel_tol=1e-6) and 1 not in jackets_by_story:
+    if (
+        not math.isclose(building.soft_story_factor, 1.0, rel_tol=1e-6)
+        and 1 not in jackets_by_story
+    ):
         sf = building.soft_story_factor
         fpc_s1 = fpc * sf
         ec_s1 = ec_kpa * sf
         epsc0_s1 = 2.0 * fpc_s1 / ec_s1
         ops.uniaxialMaterial("Concrete01", 3, fpc_s1, epsc0_s1, 0.25 * fpc_s1, -0.006)
         _create_rc_fiber_section(
-            2, 3, 2, building.col_size_m, building.col_size_m, as_col * sf, gj_col * sf, is_column=True
+            2,
+            3,
+            2,
+            building.col_size_m,
+            building.col_size_m,
+            as_col * sf,
+            gj_col * sf,
+            is_column=True,
         )
         ops.beamIntegration("Lobatto", 2, 2, 3)
         col_s1_int_tag = 2
@@ -501,7 +575,9 @@ def run_simulation(
     j_beam = _rect_torsion_j(building.beam_w_m, building.beam_h_m)
     gj_beam = g_mod * j_beam
     as_beam = 0.015 * building.beam_w_m * building.beam_h_m
-    _create_rc_fiber_section(3, 1, 2, building.beam_w_m, building.beam_h_m, as_beam, gj_beam, is_column=False)
+    _create_rc_fiber_section(
+        3, 1, 2, building.beam_w_m, building.beam_h_m, as_beam, gj_beam, is_column=False
+    )
     ops.beamIntegration("Lobatto", 3, 3, 3)
 
     # Jacketed column materials & fiber sections per jacketed story
@@ -513,17 +589,30 @@ def run_simulation(
 
     for story_j, jspec in jackets_by_story.items():
         if story_j < 1 or story_j > n_stories:
-            raise ValueError(f"ColumnJacketSpec story {story_j} out of range 1..{n_stories}")
+            raise ValueError(
+                f"ColumnJacketSpec story {story_j} out of range 1..{n_stories}"
+            )
         col_j_size = building.col_size_m + 2.0 * jspec.added_thickness_m
         fc_j = jspec.concrete_fc_kpa
         ec_j = 4700.0 * math.sqrt(fc_j / 1000.0) * 1000.0
         fpc_j = -fc_j
         epsc0_j = 2.0 * fpc_j / ec_j
-        ops.uniaxialMaterial("Concrete01", next_mat_tag, fpc_j, epsc0_j, 0.45 * fpc_j, -0.008)
+        ops.uniaxialMaterial(
+            "Concrete01", next_mat_tag, fpc_j, epsc0_j, 0.45 * fpc_j, -0.008
+        )
 
         gj_j = (ec_j / 2.4) * _rect_torsion_j(col_j_size, col_j_size)
         as_j = as_col * jspec.rebar_ratio_boost
-        _create_rc_fiber_section(next_sec_tag, next_mat_tag, 2, col_j_size, col_j_size, as_j, gj_j, is_column=True)
+        _create_rc_fiber_section(
+            next_sec_tag,
+            next_mat_tag,
+            2,
+            col_j_size,
+            col_j_size,
+            as_j,
+            gj_j,
+            is_column=True,
+        )
         ops.beamIntegration("Lobatto", next_int_tag, next_sec_tag, 3)
         jacket_int_tags[story_j] = (next_int_tag, col_j_size)
 
@@ -690,13 +779,15 @@ def run_simulation(
     members.extend(brace_records)
 
     # Viscous fluid dampers
-    damper_records, damper_count, damper_cost_usd, damper_carbon_kg = add_viscous_dampers(
-        building=building,
-        dampers=dampers_list,
-        node_lookup=node_lookup,
-        midspan_nodes=midspan_nodes,
-        start_ele_tag=ele_tag + 1000,
-        start_mat_tag=9500,
+    damper_records, damper_count, damper_cost_usd, damper_carbon_kg = (
+        add_viscous_dampers(
+            building=building,
+            dampers=dampers_list,
+            node_lookup=node_lookup,
+            midspan_nodes=midspan_nodes,
+            start_ele_tag=ele_tag + 1000,
+            start_mat_tag=9500,
+        )
     )
     members.extend(damper_records)
 
@@ -727,14 +818,58 @@ def run_simulation(
 
     # Dynamic seismic excitation (100% / 30% bi-directional rule)
     dt = ground_motion.dt
-    _, accel_primary = generate_ground_motion(ground_motion)
+    _, accel_primary_main = generate_ground_motion(ground_motion, site_class=site_class)
+    response_spectrum = compute_response_spectrum(accel_primary_main / 9.81, dt)
+    sa_at_T1_g = round(interpolate_sa(response_spectrum, t1_sec), 4)
+
+    n_main = len(accel_primary_main)
+    n_settle = 0
+    n_after = 0
+
+    if bidirectional:
+        gm_orth = ground_motion.model_copy(update={"seed": ground_motion.seed + 101})
+        _, accel_orth_main = generate_ground_motion(gm_orth, site_class=site_class)
+        accel_minor_main = 0.30 * accel_orth_main
+    else:
+        gm_orth = None
+        accel_minor_main = None
+
+    if aftershock:
+        n_settle = max(1, int(round(2.0 / dt)))
+        accel_primary_settle = np.zeros(n_settle, dtype=float)
+        gm_after = ground_motion.model_copy(
+            update={"duration_s": 5.0, "pga_g": ground_motion.pga_g * 0.65}
+        )
+        _, accel_primary_after = generate_ground_motion(
+            gm_after, site_class=site_class, seed_offset=777
+        )
+        n_after = len(accel_primary_after)
+        accel_primary = np.concatenate(
+            [accel_primary_main, accel_primary_settle, accel_primary_after]
+        )
+
+        if bidirectional and gm_orth is not None and accel_minor_main is not None:
+            accel_minor_settle = np.zeros(n_settle, dtype=float)
+            gm_orth_after = gm_orth.model_copy(
+                update={"duration_s": 5.0, "pga_g": gm_orth.pga_g * 0.65}
+            )
+            _, accel_orth_after = generate_ground_motion(
+                gm_orth_after, site_class=site_class, seed_offset=777
+            )
+            accel_minor_after = 0.30 * accel_orth_after
+            accel_minor = np.concatenate(
+                [accel_minor_main, accel_minor_settle, accel_minor_after]
+            )
+        else:
+            accel_minor = None
+    else:
+        accel_primary = accel_primary_main
+        accel_minor = accel_minor_main
+
     n_steps = len(accel_primary)
 
     is_y_primary = abs((excitation_angle_deg % 180.0) - 90.0) < 1e-3
-    if bidirectional:
-        gm_orth = ground_motion.model_copy(update={"seed": ground_motion.seed + 101})
-        _, accel_orth = generate_ground_motion(gm_orth)
-        accel_minor = 0.30 * accel_orth
+    if bidirectional and accel_minor is not None:
         if is_y_primary:
             ops.timeSeries("Path", 1, "-dt", dt, "-values", *accel_minor.tolist())
             ops.timeSeries("Path", 2, "-dt", dt, "-values", *accel_primary.tolist())
@@ -768,6 +903,9 @@ def run_simulation(
     story_drifts_y_pct: dict[int, float] = {s: 0.0 for s in range(1, n_stories + 1)}
     max_torsion_ratio = 1.0
     peak_base_shear_kn = 0.0
+    mainshock_max_drift_pct = 0.0
+    residual_drift_pct = 0.0
+    aftershock_max_drift_pct = 0.0
 
     all_node_tags = [int(n["id"][1:]) for n in static_nodes]
     base_node_tags = story_nodes[0]
@@ -780,14 +918,30 @@ def run_simulation(
     converged = True
     convergence_recoveries = 0
 
-    frames.append(
-        {
-            "t": 0.0,
-            "disp": {f"n{n_tag}": [0.0, 0.0, 0.0] for n_tag in all_node_tags},
-            "max_story_drift_pct": 0.0,
-        }
-    )
-    hysteresis.append({"t": 0.0, "ag_g": 0.0, "roof_drift_pct": 0.0, "base_shear_kn": 0.0})
+    if record_telemetry:
+        frames.append(
+            {
+                "t": 0.0,
+                "phase": "mainshock",
+                "disp": {f"n{n_tag}": [0.0, 0.0, 0.0] for n_tag in all_node_tags},
+                "max_story_drift_pct": 0.0,
+            }
+        )
+        hysteresis.append(
+            {
+                "t": 0.0,
+                "phase": "mainshock",
+                "ag_g": 0.0,
+                "roof_drift_pct": 0.0,
+                "base_shear_kn": 0.0,
+            }
+        )
+
+    settle_end_idx = n_main + n_settle - 1
+    phase_boundaries = {n_steps - 1}
+    if aftershock:
+        phase_boundaries.add(n_main - 1)
+        phase_boundaries.add(settle_end_idx)
 
     for step_idx in range(n_steps):
         ok, rec = _analyze_step_with_recovery(dt)
@@ -795,6 +949,13 @@ def run_simulation(
         if not ok:
             converged = False
             break
+
+        if not aftershock or step_idx < n_main:
+            phase = "mainshock"
+        elif step_idx <= settle_end_idx:
+            phase = "settle"
+        else:
+            phase = "aftershock"
 
         corner_disp = {
             (ix, iy, s): ops.nodeDisp(node_lookup[(ix, iy, s)])
@@ -838,6 +999,15 @@ def run_simulation(
             if drift_s > step_max_drift_pct:
                 step_max_drift_pct = drift_s
 
+        if phase == "mainshock":
+            if step_max_drift_pct > mainshock_max_drift_pct:
+                mainshock_max_drift_pct = step_max_drift_pct
+        elif phase == "settle":
+            residual_drift_pct = step_max_drift_pct
+        else:
+            if step_max_drift_pct > aftershock_max_drift_pct:
+                aftershock_max_drift_pct = step_max_drift_pct
+
         # Evaluate member end demands / yielding every 2 steps (0.04s) and on final step
         if step_idx % 2 == 0 or step_idx == n_steps - 1:
             for rec_m in members:
@@ -857,20 +1027,7 @@ def run_simulation(
                     rec_m.max_demand_ratio = ratio
 
         # Save downsampled ~15 fps frame and base-shear hysteresis point
-        if (step_idx + 1) % stride == 0 or step_idx == n_steps - 1:
-            t_cur = round((step_idx + 1) * dt, 4)
-            disp_map = {
-                f"n{n_tag}": [round(float(v), 5) for v in ops.nodeDisp(n_tag)[:3]]
-                for n_tag in all_node_tags
-            }
-            frames.append(
-                {
-                    "t": t_cur,
-                    "disp": disp_map,
-                    "max_story_drift_pct": round(step_max_drift_pct, 4),
-                }
-            )
-
+        if (step_idx + 1) % stride == 0 or step_idx in phase_boundaries:
             ops.reactions()
             fx_sum = sum(float(ops.nodeReaction(bn, 1)) for bn in base_node_tags)
             fy_sum = sum(float(ops.nodeReaction(bn, 2)) for bn in base_node_tags)
@@ -878,27 +1035,47 @@ def run_simulation(
             if shear_mag > peak_base_shear_kn:
                 peak_base_shear_kn = shear_mag
 
-            roof_d = ops.nodeDisp(roof_master_tag)
-            if is_y_primary:
-                signed_shear = -fy_sum
-                roof_drift_pct = (float(roof_d[1]) / total_height) * 100.0
-            else:
-                signed_shear = -fx_sum
-                roof_drift_pct = (float(roof_d[0]) / total_height) * 100.0
-
-            hysteresis.append(
-                {
-                    "t": t_cur,
-                    "ag_g": round(float(accel_primary[step_idx]) / 9.81, 4),
-                    "roof_drift_pct": round(roof_drift_pct, 4),
-                    "base_shear_kn": round(signed_shear, 2),
+            if record_telemetry:
+                t_cur = round((step_idx + 1) * dt, 4)
+                disp_map = {
+                    f"n{n_tag}": [round(float(v), 5) for v in ops.nodeDisp(n_tag)[:3]]
+                    for n_tag in all_node_tags
                 }
-            )
+                frames.append(
+                    {
+                        "t": t_cur,
+                        "phase": phase,
+                        "disp": disp_map,
+                        "max_story_drift_pct": round(step_max_drift_pct, 4),
+                    }
+                )
+
+                roof_d = ops.nodeDisp(roof_master_tag)
+                if is_y_primary:
+                    signed_shear = -fy_sum
+                    roof_drift_pct = (float(roof_d[1]) / total_height) * 100.0
+                else:
+                    signed_shear = -fx_sum
+                    roof_drift_pct = (float(roof_d[0]) / total_height) * 100.0
+
+                hysteresis.append(
+                    {
+                        "t": t_cur,
+                        "phase": phase,
+                        "ag_g": round(float(accel_primary[step_idx]) / 9.81, 4),
+                        "roof_drift_pct": round(roof_drift_pct, 4),
+                        "base_shear_kn": round(signed_shear, 2),
+                    }
+                )
 
     story_drifts_rounded = {s: round(v, 4) for s, v in story_drifts_pct.items()}
     story_drifts_x_rounded = {s: round(v, 4) for s, v in story_drifts_x_pct.items()}
     story_drifts_y_rounded = {s: round(v, 4) for s, v in story_drifts_y_pct.items()}
-    max_drift_pct = round(max(story_drifts_pct.values(), default=0.0), 4)
+    if aftershock:
+        max_drift_pct = round(max(mainshock_max_drift_pct, aftershock_max_drift_pct), 4)
+    else:
+        max_drift_pct = round(max(story_drifts_pct.values(), default=0.0), 4)
+        mainshock_max_drift_pct = max_drift_pct
     passes_code = converged and (max_drift_pct <= BCP_2021_DRIFT_LIMIT_PCT)
     torsional_irregularity = max_torsion_ratio > 1.20
 
@@ -985,6 +1162,13 @@ def run_simulation(
         jacket_concrete_m3=round(jacket_concrete_m3, 3),
         embodied_carbon_kg_co2e=round(total_carbon_kg, 2),
         boq=boq,
+        site_class=site_class,
+        aftershock_enabled=aftershock,
+        mainshock_max_drift_pct=round(mainshock_max_drift_pct, 4),
+        residual_drift_pct=round(residual_drift_pct, 4),
+        aftershock_max_drift_pct=round(aftershock_max_drift_pct, 4),
+        sa_at_T1_g=sa_at_T1_g,
+        response_spectrum=response_spectrum,
         telemetry={
             "nodes": static_nodes,
             "members": static_members,

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -22,6 +22,8 @@ from agent.tools import compute_pareto_frontier
 from engine.archetypes import (
     ARCHETYPES,
     GROUND_MOTIONS,
+    SITE_CLASSES,
+    SiteClass,
     get_archetype,
     get_ground_motion,
 )
@@ -39,6 +41,7 @@ from engine.schemas import (
     SimulationResult,
 )
 from engine.solver import run_simulation
+from engine.vision_twin import analyze_building_photo, ensure_sample_building_photo
 
 load_dotenv()
 
@@ -55,6 +58,9 @@ EXPORTS_DIR.mkdir(exist_ok=True)
 SAMPLE_IFC_PATH = SAMPLES_DIR / "lahore_plaza_3f.ifc"
 if not SAMPLE_IFC_PATH.is_file():
     generate_sample_ifc(str(SAMPLE_IFC_PATH))
+SAMPLE_PHOTO_PATH = Path(
+    ensure_sample_building_photo(str(SAMPLES_DIR / "lahore_plaza_photo.png"))
+)
 
 app = FastAPI(
     title="SeismicGuard API",
@@ -73,6 +79,8 @@ class QuickSimulateRequest(BaseModel):
     target_drift_pct: float = 2.0
     max_budget_usd: float | None = None
     max_base_shear_ratio: float | None = None
+    site_class: SiteClass = "D"
+    aftershock: bool = False
 
 
 def _is_gemini_configured() -> bool:
@@ -102,13 +110,24 @@ def _summarize_result(
     baseline_drift_pct: float | None = None,
 ) -> dict[str, Any]:
     hinge_counts = Counter(int(item["story"]) for item in res.plastic_hinge_elements)
-    critical_story = max(res.story_drifts_pct, key=lambda s: res.story_drifts_pct[s]) if res.story_drifts_pct else 1
+    critical_story = (
+        max(res.story_drifts_pct, key=lambda s: res.story_drifts_pct[s])
+        if res.story_drifts_pct
+        else 1
+    )
     summary: dict[str, Any] = {
         "iteration": iteration,
         "label": label,
         "converged": res.converged,
         "convergence_recoveries": res.convergence_recoveries,
         "T1_sec": res.T1_sec,
+        "site_class": res.site_class,
+        "aftershock_enabled": res.aftershock_enabled,
+        "mainshock_max_drift_pct": res.mainshock_max_drift_pct,
+        "residual_drift_pct": res.residual_drift_pct,
+        "aftershock_max_drift_pct": res.aftershock_max_drift_pct,
+        "sa_at_T1_g": res.sa_at_T1_g,
+        "response_spectrum": res.response_spectrum,
         "max_drift_pct": res.max_drift_pct,
         "code_limit_drift_pct": res.code_limit_drift_pct,
         "passes_code": res.passes_code,
@@ -134,7 +153,9 @@ def _summarize_result(
     if rationale:
         summary["rationale"] = rationale
     if baseline_drift_pct is not None:
-        summary["drift_reduction_pct"] = round(baseline_drift_pct - res.max_drift_pct, 4)
+        summary["drift_reduction_pct"] = round(
+            baseline_drift_pct - res.max_drift_pct, 4
+        )
     return summary
 
 
@@ -149,9 +170,27 @@ def _build_xy_braces(
     braces: list[BraceSpec] = []
     for s in stories:
         for g in x_perim:
-            braces.append(BraceSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern=pattern, area_cm2=area_cm2))
+            braces.append(
+                BraceSpec(
+                    story=s,
+                    axis="X",
+                    bay_index=0,
+                    grid_line=g,
+                    pattern=pattern,
+                    area_cm2=area_cm2,
+                )
+            )
         for g in y_perim:
-            braces.append(BraceSpec(story=s, axis="Y", bay_index=0, grid_line=g, pattern=pattern, area_cm2=area_cm2))
+            braces.append(
+                BraceSpec(
+                    story=s,
+                    axis="Y",
+                    bay_index=0,
+                    grid_line=g,
+                    pattern=pattern,
+                    area_cm2=area_cm2,
+                )
+            )
     return braces
 
 
@@ -161,6 +200,8 @@ def _run_quick_red_team(
     target_drift_pct: float,
     baseline_shear: float,
     max_base_shear_ratio: float | None,
+    site_class: str = "D",
+    aftershock: bool = False,
 ) -> dict[str, Any]:
     matrix = [
         ("muzaffarabad_2005_z4_0deg", "muzaffarabad_2005_z4", 0.0),
@@ -172,7 +213,15 @@ def _run_quick_red_team(
     failure_reasons: list[str] = []
     for name, gm_id, angle in matrix:
         gm = get_ground_motion(gm_id)
-        res = run_simulation(building, gm, retrofit_plan=plan, bidirectional=True, excitation_angle_deg=angle)
+        res = run_simulation(
+            building,
+            gm,
+            retrofit_plan=plan,
+            bidirectional=True,
+            excitation_angle_deg=angle,
+            site_class=site_class,
+            aftershock=aftershock,
+        )
         ok_d = res.converged and res.max_drift_pct <= target_drift_pct
         ok_t = res.max_torsion_ratio <= 1.25
         ok_s = (
@@ -182,11 +231,17 @@ def _run_quick_red_team(
         )
         passed = ok_d and ok_t and ok_s
         if not ok_d:
-            failure_reasons.append(f"{name}: drift {res.max_drift_pct:.2f}% > {target_drift_pct:.2f}%")
+            failure_reasons.append(
+                f"{name}: drift {res.max_drift_pct:.2f}% > {target_drift_pct:.2f}%"
+            )
         if not ok_t:
-            failure_reasons.append(f"{name}: torsion {res.max_torsion_ratio:.3f} > 1.25")
+            failure_reasons.append(
+                f"{name}: torsion {res.max_torsion_ratio:.3f} > 1.25"
+            )
         if not ok_s:
-            failure_reasons.append(f"{name}: shear {res.peak_base_shear_kn:.1f} kN exceeded cap")
+            failure_reasons.append(
+                f"{name}: shear {res.peak_base_shear_kn:.1f} kN exceeded cap"
+            )
         scenarios.append(
             {
                 "name": name,
@@ -210,7 +265,9 @@ def serve_index() -> FileResponse:
     """Serve the dark-mode Three.js HUD application."""
     index_file = STATIC_DIR / "index.html"
     if not index_file.is_file():
-        raise HTTPException(status_code=404, detail="Frontend static/index.html not found.")
+        raise HTTPException(
+            status_code=404, detail="Frontend static/index.html not found."
+        )
     return FileResponse(str(index_file))
 
 
@@ -235,15 +292,17 @@ def api_health() -> dict[str, Any]:
 
 @app.get("/api/catalog")
 def api_catalog() -> dict[str, Any]:
-    """Return available Pakistani building archetypes, ground motions, and sample IFC4 model."""
+    """Return available Pakistani building archetypes, ground motions, site classes, and sample IFC4 model."""
     return {
         "archetypes": [spec.model_dump() for spec in ARCHETYPES.values()],
         "ground_motions": [gm.model_dump() for gm in GROUND_MOTIONS.values()],
+        "site_classes": SITE_CLASSES,
         "sample_ifc": {
             "path": "samples/lahore_plaza_3f.ifc",
             "name": "Lahore Soft-Story Commercial Plaza (3F IFC4)",
             "available": SAMPLE_IFC_PATH.is_file(),
         },
+        "sample_photo_url": "/api/vision/sample-photo/image",
     }
 
 
@@ -252,7 +311,9 @@ async def api_upload_ifc(file: UploadFile = File(...)) -> dict[str, Any]:
     """Upload and parse an OpenBIM .ifc file into a SeismicGuard BuildingSpec."""
     filename = file.filename or ""
     if not filename.lower().endswith(".ifc"):
-        raise HTTPException(status_code=400, detail="Only .ifc OpenBIM files are supported.")
+        raise HTTPException(
+            status_code=400, detail="Only .ifc OpenBIM files are supported."
+        )
 
     saved_path = UPLOADS_DIR / f"{uuid4().hex}.ifc"
     try:
@@ -276,6 +337,63 @@ async def api_upload_ifc(file: UploadFile = File(...)) -> dict[str, Any]:
     }
 
 
+ALLOWED_VISION_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_VISION_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+@app.get("/api/vision/sample-photo/image")
+def api_vision_sample_photo_image() -> FileResponse:
+    """Serve the synthesized sample building photo for the Vision-to-Twin demo."""
+    photo_path = Path(ensure_sample_building_photo(str(SAMPLE_PHOTO_PATH)))
+    return FileResponse(path=str(photo_path), media_type="image/png")
+
+
+@app.post("/api/vision/analyze-photo")
+async def api_vision_analyze_photo(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Analyze an uploaded building photo and synthesize a validated IFC4 digital twin."""
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_VISION_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported image format. Allowed formats: .jpg, .jpeg, .png, .webp.",
+        )
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    if len(content) > MAX_VISION_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded image exceeds the 10 MB maximum file size.",
+        )
+
+    try:
+        return analyze_building_photo(
+            content,
+            filename=filename,
+            output_dir=str(UPLOADS_DIR),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Failed to analyze building photo: {exc}"
+        ) from exc
+
+
+@app.post("/api/vision/sample-photo")
+def api_vision_sample_photo() -> dict[str, Any]:
+    """Analyze the built-in sample building photo and synthesize a validated IFC4 digital twin."""
+    photo_path = Path(ensure_sample_building_photo(str(SAMPLE_PHOTO_PATH)))
+    image_bytes = photo_path.read_bytes()
+    return analyze_building_photo(
+        image_bytes,
+        filename=photo_path.name,
+        output_dir=str(UPLOADS_DIR),
+    )
+
+
 @app.get("/api/agent/stream")
 async def api_agent_stream(
     source_type: Literal["archetype", "ifc"] = Query(...),
@@ -286,6 +404,8 @@ async def api_agent_stream(
     target_drift_pct: float = Query(default=2.0, gt=0.0),
     max_budget_usd: float | None = Query(default=None, gt=0.0),
     max_base_shear_ratio: float | None = Query(default=None, gt=0.0),
+    site_class: SiteClass = Query(default="D"),
+    aftershock: bool = Query(default=False),
 ) -> StreamingResponse:
     """Stream live Google ADK 4-agent adversarial events over Server-Sent Events (SSE)."""
     constraints = RetrofitConstraints(
@@ -313,6 +433,8 @@ async def api_agent_stream(
             ground_motion_id=ground_motion_id,
             session_id=session_id,
             constraints=constraints,
+            site_class=site_class,
+            aftershock=aftershock,
         )
         iterator = stream.__aiter__()
         try:
@@ -320,7 +442,9 @@ async def api_agent_stream(
                 task = asyncio.create_task(iterator.__anext__())
                 while not task.done():
                     try:
-                        event = await asyncio.wait_for(asyncio.shield(task), timeout=10.0)
+                        event = await asyncio.wait_for(
+                            asyncio.shield(task), timeout=10.0
+                        )
                         yield f"data: {json.dumps(event)}\n\n"
                         break
                     except asyncio.TimeoutError:
@@ -355,12 +479,24 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
 
     session_id = req.session_id or f"quick_{uuid4().hex[:8]}"
     building_dict = building.model_dump()
-    source_ifc_path = req.source_id_or_path.strip() if req.source_type == "ifc" else None
+    source_ifc_path = (
+        req.source_id_or_path.strip() if req.source_type == "ifc" else None
+    )
     n_stories = len(building.story_heights)
 
     # 0. Bi-directional Baseline
-    base_res = run_simulation(building, gm, braces=None, bidirectional=True, excitation_angle_deg=0.0)
-    base_summary = _summarize_result(base_res, iteration=0, label="Unretrofitted Baseline")
+    base_res = run_simulation(
+        building,
+        gm,
+        braces=None,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
+    )
+    base_summary = _summarize_result(
+        base_res, iteration=0, label="Unretrofitted Baseline"
+    )
     base_run_id = run_store.save_run(
         session_id=session_id,
         iteration=0,
@@ -377,18 +513,32 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     # 1. Candidate 1: Symmetric X+Y Steel Bracing (or S1 RC Jacket + Upper Braces if forbid_story1_braces)
     if req.forbid_story1_braces:
         upper_stories = list(range(2, n_stories + 1)) if n_stories >= 2 else []
-        c1_braces = _build_xy_braces(building, upper_stories, pattern="DIAGONAL", area_cm2=25.0) if upper_stories else []
+        c1_braces = (
+            _build_xy_braces(building, upper_stories, pattern="DIAGONAL", area_cm2=25.0)
+            if upper_stories
+            else []
+        )
         c1_jackets = [ColumnJacketSpec(story=1, added_thickness_m=0.12)]
         c1_label = "Iteration 1: S1 RC Jacket + Upper X/Y Bracing"
         c1_rationale = "Open-ground-floor compliant: Story 1 RC jacketing paired with symmetric upper X+Y steel bracing."
     else:
-        c1_braces = _build_xy_braces(building, list(range(1, n_stories + 1)), pattern="DIAGONAL", area_cm2=25.0)
+        c1_braces = _build_xy_braces(
+            building, list(range(1, n_stories + 1)), pattern="DIAGONAL", area_cm2=25.0
+        )
         c1_jackets = []
         c1_label = "Iteration 1: Symmetric X+Y Steel Bracing"
         c1_rationale = "Symmetric bi-directional X+Y steel diagonal bracing eliminating soft-story & torsional drift."
 
     c1_plan = RetrofitPlan(braces=c1_braces, jackets=c1_jackets)
-    c1_res = run_simulation(building, gm, retrofit_plan=c1_plan, bidirectional=True, excitation_angle_deg=0.0)
+    c1_res = run_simulation(
+        building,
+        gm,
+        retrofit_plan=c1_plan,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
+    )
     c1_summary = _summarize_result(
         c1_res,
         iteration=1,
@@ -415,16 +565,38 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     y_perim = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
     damper_stories = [1, 2] if n_stories >= 2 else [1]
     c2_dampers = [
-        DamperSpec(story=s, axis="X", bay_index=0, grid_line=g, pattern="DIAGONAL", damping_coeff_kns_m=650.0)
+        DamperSpec(
+            story=s,
+            axis="X",
+            bay_index=0,
+            grid_line=g,
+            pattern="DIAGONAL",
+            damping_coeff_kns_m=650.0,
+        )
         for s in damper_stories
         for g in x_perim
     ] + [
-        DamperSpec(story=1, axis="Y", bay_index=0, grid_line=g, pattern="DIAGONAL", damping_coeff_kns_m=650.0)
+        DamperSpec(
+            story=1,
+            axis="Y",
+            bay_index=0,
+            grid_line=g,
+            pattern="DIAGONAL",
+            damping_coeff_kns_m=650.0,
+        )
         for g in y_perim
     ]
     c2_jackets = [ColumnJacketSpec(story=1, added_thickness_m=0.12)]
     c2_plan = RetrofitPlan(dampers=c2_dampers, jackets=c2_jackets)
-    c2_res = run_simulation(building, gm, retrofit_plan=c2_plan, bidirectional=True, excitation_angle_deg=0.0)
+    c2_res = run_simulation(
+        building,
+        gm,
+        retrofit_plan=c2_plan,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
+    )
     c2_label = "Iteration 2: Open-Ground Hybrid (S1 Jacket + Viscous Dampers)"
     c2_summary = _summarize_result(
         c2_res,
@@ -452,7 +624,9 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     candidates = [(c1_run_id, c1_plan, c1_res), (c2_run_id, c2_plan, c2_res)]
     passing_cands = [c for c in candidates if c[2].passes_code]
     target_id, target_plan, _ = (
-        min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd) if passing_cands else candidates[0]
+        min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd)
+        if passing_cands
+        else candidates[0]
     )
     red_team_report = _run_quick_red_team(
         building,
@@ -460,6 +634,8 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         req.target_drift_pct,
         base_res.peak_base_shear_kn,
         req.max_base_shear_ratio,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
     )
     red_team_report["run_id"] = target_id
     run_store.update_run_red_team(target_id, red_team_report)
@@ -467,15 +643,41 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     pareto = compute_pareto_frontier(session_id)
     best = run_store.get_best_passing_run(session_id)
     runs_out = [
-        {"run_id": base_run_id, "iteration": 0, "label": "Unretrofitted Baseline", "braces": [], "dampers": [], "jackets": [], "summary": base_summary},
-        {"run_id": c1_run_id, "iteration": 1, "label": c1_label, "braces": [b.model_dump() for b in c1_braces], "dampers": [], "jackets": [j.model_dump() for j in c1_jackets], "summary": c1_summary},
-        {"run_id": c2_run_id, "iteration": 2, "label": c2_label, "braces": [], "dampers": [d.model_dump() for d in c2_dampers], "jackets": [j.model_dump() for j in c2_jackets], "summary": c2_summary},
+        {
+            "run_id": base_run_id,
+            "iteration": 0,
+            "label": "Unretrofitted Baseline",
+            "braces": [],
+            "dampers": [],
+            "jackets": [],
+            "summary": base_summary,
+        },
+        {
+            "run_id": c1_run_id,
+            "iteration": 1,
+            "label": c1_label,
+            "braces": [b.model_dump() for b in c1_braces],
+            "dampers": [],
+            "jackets": [j.model_dump() for j in c1_jackets],
+            "summary": c1_summary,
+        },
+        {
+            "run_id": c2_run_id,
+            "iteration": 2,
+            "label": c2_label,
+            "braces": [],
+            "dampers": [d.model_dump() for d in c2_dampers],
+            "jackets": [j.model_dump() for j in c2_jackets],
+            "summary": c2_summary,
+        },
     ]
 
     return {
         "session_id": session_id,
         "building_spec": building_dict,
         "ground_motion_id": gm.id,
+        "site_class": req.site_class,
+        "aftershock": req.aftershock,
         "baseline_run_id": base_run_id,
         "retrofit_run_id": c1_run_id,
         "best_passing_run_id": best["run_id"] if best else None,
@@ -496,22 +698,30 @@ def api_sessions() -> dict[str, Any]:
 
 @app.get("/api/sessions/{session_id}")
 def api_session_detail(session_id: str) -> dict[str, Any]:
-    """Return compact run summaries for a persisted session without heavy telemetry payloads."""
+    """Return compact run summaries and Pareto frontier for a persisted session."""
     runs = run_store.list_session_runs(session_id)
     if not runs:
-        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+        raise HTTPException(
+            status_code=404, detail=f"Session '{session_id}' not found."
+        )
     best = run_store.get_best_passing_run(session_id)
+    pareto = compute_pareto_frontier(session_id)
     return {
         "session_id": session_id,
         "building_spec": runs[0]["building_spec"],
         "ground_motion_id": runs[0]["ground_motion_id"],
         "best_passing_run_id": best["run_id"] if best else None,
+        "pareto": pareto,
         "runs": [
             {
                 "run_id": r["run_id"],
                 "iteration": r["iteration"],
                 "label": r["label"],
                 "braces": r["braces"],
+                "dampers": r.get("dampers", []),
+                "jackets": r.get("jackets", []),
+                "boq": r.get("boq", {}),
+                "red_team_report": r.get("red_team_report"),
                 "summary": r["summary"],
             }
             for r in runs
@@ -551,10 +761,14 @@ def api_export_run_ifc(run_id: str) -> FileResponse:
         T1_sec=max(1e-4, float(summary.get("T1_sec", 0.5))),
         max_drift_pct=float(summary.get("max_drift_pct", 0.0)),
         passes_code=bool(summary.get("passes_code", False)),
-        story_drifts_pct={int(k): float(v) for k, v in (summary.get("story_drifts_pct") or {}).items()},
+        story_drifts_pct={
+            int(k): float(v) for k, v in (summary.get("story_drifts_pct") or {}).items()
+        },
         max_ductility_ratio=float(summary.get("max_ductility_ratio", 0.0)),
         retrofit_steel_mass_kg=float(summary.get("retrofit_steel_mass_kg", 0.0)),
-        estimated_retrofit_cost_usd=float(summary.get("estimated_retrofit_cost_usd", 0.0)),
+        estimated_retrofit_cost_usd=float(
+            summary.get("estimated_retrofit_cost_usd", 0.0)
+        ),
         peak_base_shear_kn=float(summary.get("peak_base_shear_kn", 0.0)),
         max_torsion_ratio=float(summary.get("max_torsion_ratio", 1.0)),
         embodied_carbon_kg_co2e=float(summary.get("embodied_carbon_kg_co2e", 0.0)),
@@ -575,6 +789,77 @@ def api_export_run_ifc(run_id: str) -> FileResponse:
     )
 
 
+@app.post("/api/sessions/{session_id}/fragility")
+async def api_session_fragility_compute(
+    session_id: str,
+    run_id: str | None = Query(default=None),
+    site_class: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Compute FEMA P-58 Incremental Dynamic Analysis (IDA) collapse fragility curves and economic ROI."""
+    runs = run_store.list_session_runs(session_id)
+    if not runs:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    baseline_run = next((r for r in runs if int(r.get("iteration", -1)) == 0), None)
+    if baseline_run is None:
+        raise HTTPException(status_code=404, detail="Baseline run not found")
+
+    if run_id:
+        winning_run = run_store.get_run(run_id)
+        if winning_run is None or winning_run.get("session_id") != session_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Run '{run_id}' not found in session '{session_id}'.",
+            )
+    else:
+        winning_run = run_store.get_best_passing_run(session_id) or min(
+            runs,
+            key=lambda r: float(
+                (r.get("summary") or {}).get("max_drift_pct", float("inf"))
+            ),
+        )
+
+    building_spec = BuildingSpec(**baseline_run["building_spec"])
+    retrofit_plan = RetrofitPlan(
+        braces=winning_run.get("braces", []),
+        dampers=winning_run.get("dampers", []),
+        jackets=winning_run.get("jackets", []),
+    )
+    ground_motion_id = winning_run.get("ground_motion_id") or baseline_run.get(
+        "ground_motion_id"
+    )
+    resolved_site_class = (
+        site_class
+        or (winning_run.get("summary") or {}).get("site_class")
+        or "D"
+    )
+    cost = float(
+        (winning_run.get("summary") or {}).get("estimated_retrofit_cost_usd", 0.0)
+    )
+
+    from engine.fragility import run_parallel_fragility_analysis
+
+    result = await asyncio.to_thread(
+        run_parallel_fragility_analysis,
+        building_spec,
+        retrofit_plan,
+        ground_motion_id,
+        site_class=resolved_site_class,
+        retrofit_cost_usd=cost,
+    )
+    run_store.save_session_fragility(session_id, result)
+    return result
+
+
+@app.get("/api/sessions/{session_id}/fragility")
+def api_session_fragility_get(session_id: str) -> Any:
+    """Retrieve persisted fragility and economic ROI analysis for session_id."""
+    frag = run_store.get_session_fragility(session_id)
+    if frag is not None:
+        return JSONResponse(content=frag)
+    return {"available": False}
+
+
 @app.get("/api/sessions/{session_id}/export-pdf")
 def api_export_session_pdf(
     session_id: str,
@@ -583,25 +868,44 @@ def api_export_session_pdf(
     """Generate and download a stamped BCP-2021 PDF Engineering Dossier for session_id."""
     runs = run_store.list_session_runs(session_id)
     if not runs:
-        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+        raise HTTPException(
+            status_code=404, detail=f"Session '{session_id}' not found."
+        )
 
     baseline_run = next((r for r in runs if int(r.get("iteration", -1)) == 0), None)
     if run_id:
         winning_run = run_store.get_run(run_id)
         if winning_run is None or winning_run.get("session_id") != session_id:
-            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found in session '{session_id}'.")
+            raise HTTPException(
+                status_code=404,
+                detail=f"Run '{run_id}' not found in session '{session_id}'.",
+            )
     else:
         winning_run = run_store.get_best_passing_run(session_id) or min(
-            runs, key=lambda r: float((r.get("summary") or {}).get("max_drift_pct", float("inf")))
+            runs,
+            key=lambda r: float(
+                (r.get("summary") or {}).get("max_drift_pct", float("inf"))
+            ),
         )
 
+    fragility_data = run_store.get_session_fragility(session_id)
+
     out_pdf = EXPORTS_DIR / f"SeismicGuard_BCP2021_Dossier_{session_id}.pdf"
-    generate_engineering_dossier_pdf(
-        session_runs=runs,
-        winning_run=winning_run,
-        baseline_run=baseline_run,
-        output_path=str(out_pdf),
-    )
+    try:
+        generate_engineering_dossier_pdf(
+            session_runs=runs,
+            winning_run=winning_run,
+            baseline_run=baseline_run,
+            output_path=str(out_pdf),
+            fragility_data=fragility_data,
+        )
+    except TypeError:
+        generate_engineering_dossier_pdf(
+            session_runs=runs,
+            winning_run=winning_run,
+            baseline_run=baseline_run,
+            output_path=str(out_pdf),
+        )
     return FileResponse(
         path=str(out_pdf),
         media_type="application/pdf",

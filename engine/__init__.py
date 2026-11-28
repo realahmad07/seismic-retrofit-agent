@@ -7,9 +7,11 @@ from engine.archetypes import (
     get_archetype,
     get_ground_motion,
 )
+from engine.fragility import run_parallel_fragility_analysis
 from engine.ifc_exporter import export_retrofitted_ifc
-from engine.ifc_generator import generate_sample_ifc
+from engine.ifc_generator import generate_ifc_from_spec, generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
+from engine.vision_twin import analyze_building_photo
 from engine.pdf_report import generate_engineering_dossier_pdf
 from engine.schemas import (
     BraceSpec,
@@ -36,12 +38,15 @@ __all__ = [
     "SimulationResult",
     "add_steel_braces",
     "add_viscous_dampers",
+    "analyze_building_photo",
     "export_retrofitted_ifc",
     "generate_engineering_dossier_pdf",
     "generate_ground_motion",
+    "generate_ifc_from_spec",
     "generate_sample_ifc",
     "get_archetype",
     "get_ground_motion",
     "parse_ifc_to_building_spec",
+    "run_parallel_fragility_analysis",
     "run_simulation",
 ]

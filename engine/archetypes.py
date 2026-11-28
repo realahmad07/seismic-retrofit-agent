@@ -2,9 +2,44 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 
 from engine.schemas import BuildingSpec, GroundMotionSpec
+
+SiteClass = Literal["B", "C", "D", "E"]
+
+SITE_CLASSES: dict[str, dict[str, float | str]] = {
+    "B": {
+        "Fa": 1.00,
+        "Fv": 1.00,
+        "freq_shift": 1.25,
+        "amp_scale": 0.78,
+        "label": "Class B · Rock",
+    },
+    "C": {
+        "Fa": 1.15,
+        "Fv": 1.35,
+        "freq_shift": 1.05,
+        "amp_scale": 0.90,
+        "label": "Class C · Dense Soil",
+    },
+    "D": {
+        "Fa": 1.25,
+        "Fv": 1.65,
+        "freq_shift": 0.92,
+        "amp_scale": 1.00,
+        "label": "Class D · Stiff Soil",
+    },
+    "E": {
+        "Fa": 1.45,
+        "Fv": 2.15,
+        "freq_shift": 0.72,
+        "amp_scale": 1.28,
+        "label": "Class E · Soft Alluvial Clay",
+    },
+}
 
 lahore_soft_story_3f = BuildingSpec(
     id="lahore_soft_story_3f",
@@ -110,20 +145,33 @@ GROUND_MOTIONS: dict[str, GroundMotionSpec] = {
 def get_archetype(archetype_id: str) -> BuildingSpec:
     """Return a pre-built BuildingSpec archetype by ID."""
     if archetype_id not in ARCHETYPES:
-        raise KeyError(f"Unknown archetype '{archetype_id}'. Available: {sorted(ARCHETYPES)}")
+        raise KeyError(
+            f"Unknown archetype '{archetype_id}'. Available: {sorted(ARCHETYPES)}"
+        )
     return ARCHETYPES[archetype_id]
 
 
 def get_ground_motion(ground_motion_id: str) -> GroundMotionSpec:
     """Return a pre-built GroundMotionSpec by ID."""
     if ground_motion_id not in GROUND_MOTIONS:
-        raise KeyError(f"Unknown ground motion '{ground_motion_id}'. Available: {sorted(GROUND_MOTIONS)}")
+        raise KeyError(
+            f"Unknown ground motion '{ground_motion_id}'. Available: {sorted(GROUND_MOTIONS)}"
+        )
     return GROUND_MOTIONS[ground_motion_id]
 
 
-def generate_ground_motion(spec: GroundMotionSpec) -> tuple[np.ndarray, np.ndarray]:
+def generate_ground_motion(
+    spec: GroundMotionSpec,
+    site_class: str = "D",
+    seed_offset: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
     """Generate a deterministic non-stationary acceleration time-history (times_s, accel_mps2)."""
-    rng = np.random.default_rng(spec.seed)
+    if site_class not in SITE_CLASSES:
+        raise ValueError(
+            f"Unknown site class '{site_class}'. Available: {sorted(SITE_CLASSES)}"
+        )
+    site = SITE_CLASSES[site_class]
+    rng = np.random.default_rng(spec.seed + seed_offset)
     n_steps = max(2, int(round(spec.duration_s / spec.dt)))
     times = np.arange(n_steps, dtype=float) * spec.dt
 
@@ -135,7 +183,12 @@ def generate_ground_motion(spec: GroundMotionSpec) -> tuple[np.ndarray, np.ndarr
     envelope /= np.max(envelope)
 
     # Broadband multi-frequency Kanai-Tajimi-weighted spectrum centered near dominant_freq_hz
-    f0 = spec.dominant_freq_hz
+    if site_class == "D":
+        f0 = spec.dominant_freq_hz
+    else:
+        f0 = spec.dominant_freq_hz * (
+            float(site["freq_shift"]) / float(SITE_CLASSES["D"]["freq_shift"])
+        )
     freqs = np.linspace(0.35 * f0, 2.6 * f0, 14)
     freq_ratio = freqs / f0
     weights = 1.0 / np.sqrt((1.0 - freq_ratio**2) ** 2 + (0.75 * freq_ratio) ** 2)
@@ -155,5 +208,7 @@ def generate_ground_motion(spec: GroundMotionSpec) -> tuple[np.ndarray, np.ndarr
         raise ValueError(f"Generated ground motion '{spec.id}' has zero peak amplitude")
 
     accel_g = modulated * (spec.pga_g / peak)
+    if site_class != "D":
+        accel_g = accel_g * float(site["amp_scale"])
     accel_mps2 = accel_g * 9.81
     return times, accel_mps2

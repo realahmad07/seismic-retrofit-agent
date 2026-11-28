@@ -29,14 +29,20 @@ def _cluster_1d(values: list[float], tol: float = 0.15) -> list[float]:
     return [round(sum(c) / len(c), 4) for c in clusters]
 
 
-def _iter_swept_solids(entity: ifcopenshell.entity_instance) -> list[ifcopenshell.entity_instance]:
+def _iter_swept_solids(
+    entity: ifcopenshell.entity_instance,
+) -> list[ifcopenshell.entity_instance]:
     """Extract IfcExtrudedAreaSolid items from an element or its type representation."""
     solids: list[ifcopenshell.entity_instance] = []
 
     def _collect_from_rep(rep_holder: ifcopenshell.entity_instance | None) -> None:
         if rep_holder is None:
             return
-        reps = getattr(rep_holder, "Representations", None) or getattr(rep_holder, "RepresentationMaps", None) or []
+        reps = (
+            getattr(rep_holder, "Representations", None)
+            or getattr(rep_holder, "RepresentationMaps", None)
+            or []
+        )
         for rep in reps:
             mapped_rep = getattr(rep, "MappedRepresentation", None)
             target_rep = mapped_rep if mapped_rep is not None else rep
@@ -109,7 +115,10 @@ def _read_seismicguard_pset(
         for pset in ifc_file.by_type("IfcPropertySet"):
             if pset.Name == "Pset_SeismicGuardMaterial":
                 for prop in pset.HasProperties or []:
-                    if prop.is_a("IfcPropertySingleValue") and prop.NominalValue is not None:
+                    if (
+                        prop.is_a("IfcPropertySingleValue")
+                        and prop.NominalValue is not None
+                    ):
                         found_props[prop.Name] = prop.NominalValue.wrappedValue
                 break
 
@@ -128,7 +137,9 @@ def _read_seismicguard_pset(
     for key, default_val in defaults.items():
         raw = found_props.get(key)
         if raw is None:
-            warnings.append(f"Property '{key}' missing in Pset_SeismicGuardMaterial; defaulting to {default_val}.")
+            warnings.append(
+                f"Property '{key}' missing in Pset_SeismicGuardMaterial; defaulting to {default_val}."
+            )
             values[key] = default_val
         else:
             values[key] = float(raw)
@@ -151,20 +162,26 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
             raise ValueError("Non-positive unit scale")
     except Exception:
         unit_scale = 1.0
-        warnings.append("Could not resolve IFC length unit scale; assuming meters (scale=1.0).")
+        warnings.append(
+            "Could not resolve IFC length unit scale; assuming meters (scale=1.0)."
+        )
 
     columns = ifc_file.by_type("IfcColumn")
     beams = ifc_file.by_type("IfcBeam")
     storeys = ifc_file.by_type("IfcBuildingStorey")
 
     if not columns:
-        raise ValueError(f"No IfcColumn entities found in {ifc_path}; cannot infer structural frame grid.")
+        raise ValueError(
+            f"No IfcColumn entities found in {ifc_path}; cannot infer structural frame grid."
+        )
 
     col_records: list[dict[str, Any]] = []
     missing_col_profiles = 0
     for col in columns:
         if col.ObjectPlacement is None:
-            warnings.append(f"Column '{col.Name or col.GlobalId}' missing ObjectPlacement; skipped.")
+            warnings.append(
+                f"Column '{col.Name or col.GlobalId}' missing ObjectPlacement; skipped."
+            )
             continue
         mat = ifcopenshell.util.placement.get_local_placement(col.ObjectPlacement)
         x_m = float(mat[0, 3]) * unit_scale
@@ -210,12 +227,18 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
         y_bays = [5.0]
 
     # Resolve story base elevations from IfcBuildingStorey or fallback to column Z-extents
-    raw_elevations = [float(s.Elevation) * unit_scale for s in storeys if getattr(s, "Elevation", None) is not None]
+    raw_elevations = [
+        float(s.Elevation) * unit_scale
+        for s in storeys
+        if getattr(s, "Elevation", None) is not None
+    ]
     storey_elevs = _cluster_1d(raw_elevations, tol=0.15)
 
     col_base_clusters = _cluster_1d([c["z_base"] for c in col_records], tol=0.25)
     if len(storey_elevs) < 2 and len(col_base_clusters) >= 2:
-        warnings.append("IfcBuildingStorey elevations incomplete; inferred story levels from column Z placements.")
+        warnings.append(
+            "IfcBuildingStorey elevations incomplete; inferred story levels from column Z placements."
+        )
         storey_elevs = col_base_clusters
 
     if not storey_elevs:
@@ -233,16 +256,30 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
                 story_base_elevs.append(elev)
         elif cols_at_level:
             # Top storey that has columns extending up to the roof slab
-            heights = [c["height"] for c in cols_at_level if c["height"] is not None and c["height"] > 0.5]
-            top_h = statistics.median(heights) if heights else (story_heights[-1] if story_heights else 3.2)
+            heights = [
+                c["height"]
+                for c in cols_at_level
+                if c["height"] is not None and c["height"] > 0.5
+            ]
+            top_h = (
+                statistics.median(heights)
+                if heights
+                else (story_heights[-1] if story_heights else 3.2)
+            )
             if not heights:
-                warnings.append(f"Top storey column height missing; inferred {top_h:.2f}m.")
+                warnings.append(
+                    f"Top storey column height missing; inferred {top_h:.2f}m."
+                )
             story_heights.append(round(float(top_h), 4))
             story_base_elevs.append(elev)
 
     if not story_heights:
         # Single-storey fallback from column extrusion heights
-        heights = [c["height"] for c in col_records if c["height"] is not None and c["height"] > 0.5]
+        heights = [
+            c["height"]
+            for c in col_records
+            if c["height"] is not None and c["height"] > 0.5
+        ]
         h0 = statistics.median(heights) if heights else 3.2
         story_heights = [round(float(h0), 4)]
         story_base_elevs = [storey_elevs[0]]
@@ -261,7 +298,9 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
             beam_hs.append(max(bw, bh))
 
     if missing_beam_profiles:
-        warnings.append(f"{missing_beam_profiles} beam(s) lacked rectangular/I-shape profile geometry.")
+        warnings.append(
+            f"{missing_beam_profiles} beam(s) lacked rectangular/I-shape profile geometry."
+        )
     if beam_ws and beam_hs:
         beam_w_m = round(float(statistics.median(beam_ws)), 4)
         beam_h_m = round(float(statistics.median(beam_hs)), 4)
@@ -273,7 +312,10 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
     story1_cols: list[dict[str, Any]] = []
     upper_cols: list[dict[str, Any]] = []
     for c in col_records:
-        nearest_idx = min(range(len(story_base_elevs)), key=lambda i: abs(c["z_base"] - story_base_elevs[i]))
+        nearest_idx = min(
+            range(len(story_base_elevs)),
+            key=lambda i: abs(c["z_base"] - story_base_elevs[i]),
+        )
         if nearest_idx == 0:
             story1_cols.append(c)
         else:
@@ -282,16 +324,22 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
     if upper_cols:
         col_size_m = round(float(statistics.median([c["size"] for c in upper_cols])), 4)
     else:
-        col_size_m = round(float(statistics.median([c["size"] for c in story1_cols])), 4)
+        col_size_m = round(
+            float(statistics.median([c["size"] for c in story1_cols])), 4
+        )
 
     a1_avg = statistics.mean([c["area"] for c in story1_cols]) if story1_cols else None
-    a_upper_avg = statistics.mean([c["area"] for c in upper_cols]) if upper_cols else None
+    a_upper_avg = (
+        statistics.mean([c["area"] for c in upper_cols]) if upper_cols else None
+    )
 
     h1 = story_heights[0]
     h_upper_avg = statistics.mean(story_heights[1:]) if len(story_heights) > 1 else h1
 
     tall_ground = len(story_heights) > 1 and h1 > 1.15 * h_upper_avg
-    weak_ground_cols = a1_avg is not None and a_upper_avg is not None and a1_avg < 0.99 * a_upper_avg
+    weak_ground_cols = (
+        a1_avg is not None and a_upper_avg is not None and a1_avg < 0.99 * a_upper_avg
+    )
 
     if tall_ground or weak_ground_cols:
         area_ratio = min(1.0, a1_avg / a_upper_avg) if (a1_avg and a_upper_avg) else 1.0
@@ -304,7 +352,9 @@ def parse_ifc_to_building_spec(ifc_path: str) -> tuple[BuildingSpec, dict[str, A
     fc_kpa, fy_kpa, floor_mass_t = _read_seismicguard_pset(ifc_file, warnings)
 
     bldg_entities = ifc_file.by_type("IfcBuilding")
-    bldg_name = (bldg_entities[0].Name if bldg_entities and bldg_entities[0].Name else None) or path.stem
+    bldg_name = (
+        bldg_entities[0].Name if bldg_entities and bldg_entities[0].Name else None
+    ) or path.stem
 
     spec = BuildingSpec(
         id=path.stem,

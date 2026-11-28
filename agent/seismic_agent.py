@@ -69,8 +69,8 @@ def create_adversarial_pipeline() -> SequentialAgent:
         description="Inspects building geometry/IFC, active constraints, and runs the bi-directional baseline simulation.",
         instruction=(
             "You are the Structural Diagnostician. Call `inspect_structure` with the requested source_type, "
-            "source_id_or_path, ground_motion_id, and constraints_json, then call `run_baseline_simulation`. "
-            "Summarize the structural grid bounds, soft_story_factor, X/Y interstory drifts, peak_base_shear_kn, "
+            "source_id_or_path, ground_motion_id, constraints_json, site_class, and aftershock, then call `run_baseline_simulation`. "
+            "Summarize the structural grid bounds, soft_story_factor, site_class, aftershock status, X/Y interstory drifts, peak_base_shear_kn, "
             "max_torsion_ratio, critical plastic hinge stories, and active constraints cleanly for the Retrofit Architect."
         ),
         tools=[inspect_structure, run_baseline_simulation],
@@ -146,11 +146,15 @@ async def run_retrofit_session_stream(
     ground_motion_id: str,
     session_id: str | None = None,
     constraints: RetrofitConstraints | None = None,
+    site_class: str = "D",
+    aftershock: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run the 4-agent adversarial ADK pipeline and yield SSE-ready event dicts tagged by agent."""
     load_dotenv()
     resolved_session_id = session_id or f"sg_{uuid4().hex[:10]}"
     resolved_constraints = constraints or RetrofitConstraints()
+    resolved_site_class = (site_class or "D").strip().upper()
+    resolved_aftershock = bool(aftershock)
     app_name = "seismic_guard"
     user_id = "structural_engineer"
 
@@ -162,6 +166,8 @@ async def run_retrofit_session_stream(
         state={
             "session_id": resolved_session_id,
             "constraints": resolved_constraints.model_dump(),
+            "site_class": resolved_site_class,
+            "aftershock": resolved_aftershock,
             "red_team_feedback": "",
             "latest_candidate_run_id": "",
         },
@@ -179,6 +185,8 @@ async def run_retrofit_session_stream(
         f"- source_type: {source_type}\n"
         f"- source_id_or_path: {source_id_or_path}\n"
         f"- ground_motion_id: {ground_motion_id}\n"
+        f"- site_class: {resolved_site_class}\n"
+        f"- aftershock: {resolved_aftershock}\n"
         f"- constraints_json: {resolved_constraints.model_dump_json()}\n"
     )
     content = types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)])
@@ -200,7 +208,9 @@ async def run_retrofit_session_stream(
             }
 
         for fr in event.get_function_responses():
-            resp = fr.response if isinstance(fr.response, dict) else {"value": fr.response}
+            resp = (
+                fr.response if isinstance(fr.response, dict) else {"value": fr.response}
+            )
             yield {
                 "type": "tool_result",
                 "agent": agent_author,
@@ -217,7 +227,9 @@ async def run_retrofit_session_stream(
             text_val = getattr(part, "text", None)
             if not text_val:
                 continue
-            if getattr(part, "thought", False) or not (is_final and agent_author == "pareto_optimizer_agent"):
+            if getattr(part, "thought", False) or not (
+                is_final and agent_author == "pareto_optimizer_agent"
+            ):
                 yield {"type": "agent_thought", "agent": agent_author, "text": text_val}
             else:
                 text_chunks.append(text_val)
@@ -242,7 +254,9 @@ async def run_retrofit_session_stream(
         }
         for r in runs
     ]
-    best_run_id = pareto["winners"].get("red_team_certified_run_id") or (best["run_id"] if best else None)
+    best_run_id = pareto["winners"].get("red_team_certified_run_id") or (
+        best["run_id"] if best else None
+    )
     yield {
         "type": "final_report",
         "agent": "pareto_optimizer_agent",
