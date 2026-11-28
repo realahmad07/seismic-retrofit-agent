@@ -28,6 +28,7 @@ from engine.archetypes import (
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
+from engine.pdf_report import generate_engineering_dossier_pdf
 from engine.schemas import (
     BraceSpec,
     BuildingSpec,
@@ -571,4 +572,38 @@ def api_export_run_ifc(run_id: str) -> FileResponse:
         path=str(out_path),
         media_type="application/x-step",
         filename=f"seismicguard_{run_id}_retrofitted.ifc",
+    )
+
+
+@app.get("/api/sessions/{session_id}/export-pdf")
+def api_export_session_pdf(
+    session_id: str,
+    run_id: str | None = Query(default=None),
+) -> FileResponse:
+    """Generate and download a stamped BCP-2021 PDF Engineering Dossier for session_id."""
+    runs = run_store.list_session_runs(session_id)
+    if not runs:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+
+    baseline_run = next((r for r in runs if int(r.get("iteration", -1)) == 0), None)
+    if run_id:
+        winning_run = run_store.get_run(run_id)
+        if winning_run is None or winning_run.get("session_id") != session_id:
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found in session '{session_id}'.")
+    else:
+        winning_run = run_store.get_best_passing_run(session_id) or min(
+            runs, key=lambda r: float((r.get("summary") or {}).get("max_drift_pct", float("inf")))
+        )
+
+    out_pdf = EXPORTS_DIR / f"SeismicGuard_BCP2021_Dossier_{session_id}.pdf"
+    generate_engineering_dossier_pdf(
+        session_runs=runs,
+        winning_run=winning_run,
+        baseline_run=baseline_run,
+        output_path=str(out_pdf),
+    )
+    return FileResponse(
+        path=str(out_pdf),
+        media_type="application/pdf",
+        filename=f"SeismicGuard_BCP2021_Dossier_{session_id}.pdf",
     )

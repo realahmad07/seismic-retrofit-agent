@@ -10,6 +10,7 @@ from engine.archetypes import (
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
+from engine.pdf_report import generate_engineering_dossier_pdf
 from engine.schemas import (
     BraceSpec,
     BuildingSpec,
@@ -36,6 +37,7 @@ __all__ = [
     "add_steel_braces",
     "add_viscous_dampers",
     "export_retrofitted_ifc",
+    "generate_engineering_dossier_pdf",
     "generate_ground_motion",
     "generate_sample_ifc",
     "get_archetype",

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SeismicGuard — Swiss Daylight CAD &amp; Retrofit Studio</title>
+  <title>SeismicGuard — Swiss Daylight CAD &amp; Multi-Agent Retrofit Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -23,6 +23,37 @@
     <canvas id="viewport"></canvas>
   </div>
 
+  <!-- Lockstep Split-Screen Divider & Corner Labels -->
+  <div id="split-overlay" class="split-overlay hidden">
+    <div id="split-divider" class="split-divider"></div>
+    <div id="split-label-left" class="split-tag micro-badge badge-fail">BASELINE (UNRETROFITTED)</div>
+    <div id="split-label-right" class="split-tag micro-badge badge-cobalt">RETROFIT CANDIDATE</div>
+  </div>
+
+  <!-- Viewport Top-Left View Mode Toolbar -->
+  <div class="viewport-toolbar hud-panel">
+    <div class="segmented segmented-inline" role="tablist">
+      <button id="btn-view-single" class="seg-btn active" type="button">Single View</button>
+      <button id="btn-view-split" class="seg-btn" type="button">Split Compare</button>
+    </div>
+  </div>
+
+  <!-- Floating CAD Member Inspector Card (3D Click-to-Inspect) -->
+  <div id="inspector-card" class="inspector-card hud-panel hidden">
+    <div class="inspector-head">
+      <span class="section-label" style="margin:0;">MEMBER INSPECTOR</span>
+      <button id="btn-close-inspector" class="icon-btn" type="button" title="Close">&times;</button>
+    </div>
+    <div class="inspector-grid">
+      <div class="insp-row"><span class="muted">Member ID</span><span id="insp-id" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Type</span><span id="insp-type" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Story</span><span id="insp-story" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Section Spec</span><span id="insp-spec" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Demand Ratio</span><span id="insp-demand" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Status</span><span id="insp-status" class="micro-badge badge-neutral">—</span></div>
+    </div>
+  </div>
+
   <!-- Non-Overlapping 3-Zone Top CAD Header -->
   <header class="top-header hud-panel">
     <div class="header-left">
@@ -32,13 +63,15 @@
     </div>
     <div id="active-context-label" class="header-center mono-sm">Loading catalog...</div>
     <div class="header-right">
+      <button id="btn-export-ifc" class="btn-header" type="button" disabled>Export IFC4</button>
+      <button id="btn-export-pdf" class="btn-header" type="button" disabled>PDF Dossier</button>
       <span id="badge-solver" class="micro-badge badge-neutral">OPENSEES</span>
       <span id="status-pill" class="micro-badge badge-neutral">READY</span>
     </div>
   </header>
 
   <!-- Left Architectural Control Rail -->
-  <aside class="hud-rail hud-left hud-panel">
+  <aside class="hud-rail hud-left hud-panel custom-scroll">
     <div class="rail-section">
       <span class="section-label">STRUCTURE SOURCE</span>
       <div class="segmented" role="tablist">
@@ -68,6 +101,30 @@
       <div id="gm-meta" class="meta-box mono-xs"></div>
     </div>
 
+    <details class="rail-section constraints-details" open>
+      <summary class="section-label constraints-summary">ARCHITECTURAL CONSTRAINTS</summary>
+      <div class="constraints-body">
+        <label class="checkbox-row">
+          <input id="chk-no-s1-braces" type="checkbox" />
+          <span>Keep Ground Floor Open (No S1 Braces)</span>
+        </label>
+        <div class="segmented" style="margin-bottom:7px;">
+          <button id="btn-target-20" class="seg-btn active" type="button">2.0% Life Safety</button>
+          <button id="btn-target-10" class="seg-btn" type="button">1.0% Imm. Occ.</button>
+        </div>
+        <div class="constraint-inputs">
+          <label class="mini-field">
+            <span class="mono-xs muted">Max Budget ($)</span>
+            <input id="inp-max-budget" class="hud-input mono-xs" type="number" min="0" step="500" placeholder="Optional" />
+          </label>
+          <label class="mini-field">
+            <span class="mono-xs muted">Shear Cap (x Base)</span>
+            <input id="inp-shear-cap" class="hud-input mono-xs" type="number" min="0.5" step="0.1" placeholder="Optional" />
+          </label>
+        </div>
+      </div>
+    </details>
+
     <div class="rail-section action-stack">
       <button id="btn-launch-agent" class="btn btn-primary" type="button">
         Launch Autonomous Retrofit Agent
@@ -87,14 +144,14 @@
     </div>
   </aside>
 
-  <!-- Right Telemetry & ADK Trace Rail -->
+  <!-- Right Tabbed Engineering Telemetry Rail -->
   <aside class="hud-rail hud-right hud-panel">
     <div class="rail-section">
       <div class="section-header">
         <span class="section-label">STRUCTURAL TELEMETRY</span>
         <span id="badge-db" class="micro-badge badge-neutral">SQLITE</span>
       </div>
-      <div class="metrics-strip">
+      <div class="metrics-grid-6">
         <div class="metric-cell">
           <div class="metric-k">T1</div>
           <div id="m-t1" class="metric-v mono">—</div>
@@ -104,44 +161,105 @@
           <div id="m-drift" class="metric-v mono">—</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-k">HINGES</div>
-          <div id="m-hinges" class="metric-v mono">—</div>
+          <div class="metric-k">BASE SHEAR</div>
+          <div id="m-shear" class="metric-v mono">—</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-k">STEEL</div>
-          <div id="m-steel" class="metric-v mono">—</div>
+          <div class="metric-k">TORSION</div>
+          <div id="m-torsion" class="metric-v mono">—</div>
         </div>
         <div class="metric-cell">
           <div class="metric-k">COST</div>
           <div id="m-cost" class="metric-v mono">—</div>
         </div>
+        <div class="metric-cell">
+          <div class="metric-k">CO2e</div>
+          <div id="m-carbon" class="metric-v mono">—</div>
+        </div>
       </div>
     </div>
 
-    <div class="rail-section">
-      <div class="section-header">
-        <span class="section-label">INTERSTORY DRIFT (%)</span>
-        <span class="mono-xs muted">Limit: 2.0%</span>
+    <!-- 3-Tab Pro Telemetry Switcher -->
+    <div class="right-tabs">
+      <button id="rtab-drift" class="right-tab active" type="button">Drift &amp; Trace</button>
+      <button id="rtab-hyst" class="right-tab" type="button">Hysteresis</button>
+      <button id="rtab-pareto" class="right-tab" type="button">Pareto &amp; BOQ</button>
+    </div>
+
+    <!-- Tab 1: Drift & Multi-Agent Trace -->
+    <div id="rpanel-drift" class="right-tab-panel">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">INTERSTORY DRIFT (%)</span>
+          <span id="drift-limit-lbl" class="mono-xs muted">Limit: 2.0%</span>
+        </div>
+        <div id="drift-chart" class="drift-chart">
+          <div class="empty-hint">Run a simulation to inspect story drifts.</div>
+        </div>
       </div>
-      <div id="drift-chart" class="drift-chart">
-        <div class="empty-hint">Run a simulation to inspect story drifts.</div>
+
+      <div id="redteam-strip" class="rail-section hidden">
+        <div class="section-header">
+          <span class="section-label">RED-TEAM STRESS MATRIX</span>
+          <span id="redteam-overall" class="micro-badge badge-neutral">—</span>
+        </div>
+        <div id="redteam-cells" class="redteam-cells"></div>
+      </div>
+
+      <div class="rail-section trace-section">
+        <div class="section-header">
+          <span class="section-label">MULTI-AGENT ADK TRACE</span>
+          <span id="trace-count" class="mono-xs muted">0 events</span>
+        </div>
+        <div id="trace-log" class="trace-log custom-scroll">
+          <div class="empty-hint">Ready for adversarial ADK pipeline or quick compare.</div>
+        </div>
+      </div>
+
+      <details id="report-details" class="report-details hidden">
+        <summary class="report-summary">Final Engineering Report</summary>
+        <div id="report-body" class="report-body custom-scroll"></div>
+      </details>
+    </div>
+
+    <!-- Tab 2: Live Hysteresis Loop + Ground Acceleration -->
+    <div id="rpanel-hyst" class="right-tab-panel hidden">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">BASE SHEAR (kN) vs. ROOF DRIFT (%)</span>
+          <span class="mono-xs muted">Live Sync</span>
+        </div>
+        <div id="hyst-svg-wrap" class="chart-box">
+          <div class="empty-hint">Run a simulation to render hysteresis loop.</div>
+        </div>
+      </div>
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">GROUND ACCELERATION (g)</span>
+          <span id="ag-readout" class="mono-xs">0.000 g</span>
+        </div>
+        <div id="ag-svg-wrap" class="chart-box-sm"></div>
       </div>
     </div>
 
-    <div class="rail-section trace-section">
-      <div class="section-header">
-        <span class="section-label">ADK AGENT TRACE</span>
-        <span id="trace-count" class="mono-xs muted">0 events</span>
+    <!-- Tab 3: Interactive Pareto Frontier + Itemized BOQ -->
+    <div id="rpanel-pareto" class="right-tab-panel hidden">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">PARETO FRONTIER (COST vs. DRIFT)</span>
+          <span class="mono-xs muted">Click node to load</span>
+        </div>
+        <div id="pareto-svg-wrap" class="chart-box">
+          <div class="empty-hint">Run multiple candidates to view Pareto frontier.</div>
+        </div>
       </div>
-      <div id="trace-log" class="trace-log custom-scroll">
-        <div class="empty-hint">Ready for autonomous optimization or quick compare.</div>
+      <div class="rail-section boq-section">
+        <span class="section-label">BILL OF QUANTITIES (BOQ)</span>
+        <div id="boq-table" class="boq-table">
+          <div class="empty-hint">Select a retrofit run to inspect itemized BOQ.</div>
+        </div>
       </div>
     </div>
-
-    <details id="report-details" class="report-details hidden">
-      <summary class="report-summary">Final Engineering Report</summary>
-      <div id="report-body" class="report-body custom-scroll"></div>
-    </details>
   </aside>
 
   <!-- Floating Bottom-Center Iteration & Playback Dock -->
