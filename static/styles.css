@@ -309,6 +309,10 @@ html, body {
   margin-bottom: 8px;
 }
 
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .seg-btn {
   border: none;
   background: transparent;
@@ -405,6 +409,61 @@ html, body {
 .dropzone-sub { font-size: 10px; color: var(--ink-secondary); margin-top: 2px; }
 .ifc-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
 
+/* Vision AI Façade Source */
+.vision-preview-box {
+  margin-top: 7px;
+  border: 1px solid var(--border-control);
+  background: #111827;
+  border-radius: 4px;
+  overflow: hidden;
+  max-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vision-thumb {
+  width: 100%;
+  height: auto;
+  max-height: 120px;
+  object-fit: cover;
+  display: block;
+}
+
+.vision-results {
+  margin-top: 7px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.vision-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.vision-summary {
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.vision-vulnerabilities {
+  color: var(--vermilion-text);
+  line-height: 1.35;
+}
+
+.scenario-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .action-stack { display: flex; flex-direction: column; gap: 6px; }
 
 .btn {
@@ -488,11 +547,32 @@ html, body {
 .metric-k { font-size: 9px; font-weight: 600; color: var(--ink-label); letter-spacing: 0.05em; }
 .metric-v { font-size: 11px; font-weight: 700; color: var(--ink); margin-top: 2px; }
 
+/* KPI Micro-Banner (BCP-2021 Soil Class, Sa(T1), Residual Drift) */
+.kpi-micro-banner {
+  margin-top: 6px;
+  padding: 4px 7px;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-radius: 3px;
+  font-family: "JetBrains Mono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--cobalt);
+  letter-spacing: 0.03em;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .right-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  padding: 8px 13px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 7px 10px;
   background: var(--surface-recessed);
   border-bottom: 1px solid var(--border);
 }
@@ -501,11 +581,13 @@ html, body {
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
-  padding: 5px 6px;
-  border-radius: 4px;
+  padding: 5px 2px;
+  border-radius: 3px;
   cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .right-tab.active {
@@ -642,6 +724,37 @@ html, body {
 }
 
 .empty-hint { color: var(--ink-secondary); font-size: 11px; padding: 4px 0; }
+
+/* Fragility & Economic ROI Strip */
+.fragility-status-box {
+  margin-top: 6px;
+  padding: 5px 7px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  line-height: 1.35;
+}
+
+.roi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.roi-cell {
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 5px 3px;
+  text-align: center;
+}
+
+#phase-tag {
+  font-size: 9.5px;
+  padding: 2px 5px;
+  flex-shrink: 0;
+}
 
 /* Bottom Floating Playback Dock */
 .bottom-dock-wrap {

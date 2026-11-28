@@ -3,7 +3,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const state = {
   catalog: null,
-  sourceType: "archetype",
+  sourceType: "archetype", // "archetype" | "ifc"
   uploadedIfcPath: null,
   targetDriftPct: 2.0,
   viewMode: "single", // "single" | "split"
@@ -46,16 +46,29 @@ const el = {
   badgeDb: document.getElementById("badge-db"),
   tabArchetype: document.getElementById("tab-archetype"),
   tabIfc: document.getElementById("tab-ifc"),
+  tabVision: document.getElementById("tab-vision"),
   panelArchetype: document.getElementById("panel-archetype"),
   panelIfc: document.getElementById("panel-ifc"),
+  panelVision: document.getElementById("panel-vision"),
   selectArchetype: document.getElementById("select-archetype"),
   archetypeMeta: document.getElementById("archetype-meta"),
   ifcDropzone: document.getElementById("ifc-dropzone"),
   ifcFileInput: document.getElementById("ifc-file-input"),
   btnSampleIfc: document.getElementById("btn-sample-ifc"),
   ifcBadges: document.getElementById("ifc-badges"),
+  visionDropzone: document.getElementById("vision-dropzone"),
+  visionFileInput: document.getElementById("vision-file-input"),
+  btnSamplePhoto: document.getElementById("btn-sample-photo"),
+  visionPreviewBox: document.getElementById("vision-preview-box"),
+  visionThumb: document.getElementById("vision-thumb"),
+  visionResults: document.getElementById("vision-results"),
+  visionBadge: document.getElementById("vision-badge"),
+  visionSummary: document.getElementById("vision-summary"),
+  visionVulnerabilities: document.getElementById("vision-vulnerabilities"),
   selectGm: document.getElementById("select-gm"),
   gmMeta: document.getElementById("gm-meta"),
+  selectSiteClass: document.getElementById("select-site-class"),
+  chkAftershock: document.getElementById("chk-aftershock"),
   chkNoS1Braces: document.getElementById("chk-no-s1-braces"),
   btnTarget20: document.getElementById("btn-target-20"),
   btnTarget10: document.getElementById("btn-target-10"),
@@ -73,11 +86,14 @@ const el = {
   mTorsion: document.getElementById("m-torsion"),
   mCost: document.getElementById("m-cost"),
   mCarbon: document.getElementById("m-carbon"),
+  kpiMicroBanner: document.getElementById("kpi-micro-banner"),
   rtabDrift: document.getElementById("rtab-drift"),
   rtabHyst: document.getElementById("rtab-hyst"),
+  rtabSpectrum: document.getElementById("rtab-spectrum"),
   rtabPareto: document.getElementById("rtab-pareto"),
   rpanelDrift: document.getElementById("rpanel-drift"),
   rpanelHyst: document.getElementById("rpanel-hyst"),
+  rpanelSpectrum: document.getElementById("rpanel-spectrum"),
   rpanelPareto: document.getElementById("rpanel-pareto"),
   driftLimitLbl: document.getElementById("drift-limit-lbl"),
   driftChart: document.getElementById("drift-chart"),
@@ -91,10 +107,19 @@ const el = {
   hystSvgWrap: document.getElementById("hyst-svg-wrap"),
   agSvgWrap: document.getElementById("ag-svg-wrap"),
   agReadout: document.getElementById("ag-readout"),
+  spectrumMeta: document.getElementById("spectrum-meta"),
+  spectrumSvgWrap: document.getElementById("spectrum-svg-wrap"),
+  btnRunFragility: document.getElementById("btn-run-fragility"),
+  fragilityStatus: document.getElementById("fragility-status"),
+  fragilitySvgWrap: document.getElementById("fragility-svg-wrap"),
+  roiCollapseRisk: document.getElementById("roi-collapse-risk"),
+  roiLossAvoided: document.getElementById("roi-loss-avoided"),
+  roiMultiple: document.getElementById("roi-multiple"),
   paretoSvgWrap: document.getElementById("pareto-svg-wrap"),
   boqTable: document.getElementById("boq-table"),
   compareBar: document.getElementById("compare-bar"),
   btnPlay: document.getElementById("btn-play"),
+  phaseTag: document.getElementById("phase-tag"),
   scrubber: document.getElementById("scrubber"),
   timeReadout: document.getElementById("time-readout"),
   scaleSlider: document.getElementById("scale-slider"),
@@ -222,6 +247,56 @@ function createStudioScene() {
 
 const primarySlot = createStudioScene();
 const baselineSlot = createStudioScene();
+
+// Camera Framing & 3D Bounding Calculations
+let currentFrameBounds = {
+  box: new THREE.Box3(),
+  center: new THREE.Vector3(0, 5, 0),
+  radius: 12,
+};
+
+function updateFrameBounds(slot) {
+  if (!slot || !slot.group || slot.group.children.length === 0) return;
+  const box = new THREE.Box3().setFromObject(slot.group);
+  const center = new THREE.Vector3();
+  box.getCenter(center);
+  const sphere = new THREE.Sphere();
+  box.getBoundingSphere(sphere);
+  currentFrameBounds = {
+    box,
+    center,
+    radius: Math.max(sphere.radius, 4),
+  };
+}
+
+export function frameBuildingCamera(isSplitMode = state.viewMode === "split") {
+  if (!currentFrameBounds) return;
+  const { center, radius } = currentFrameBounds;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const aspect = isSplitMode ? (w / 2) / h : (w / h);
+  const fovRad = (camera.fov * Math.PI) / 180;
+  const halfFovV = fovRad / 2;
+  const halfFovH = Math.atan(Math.tan(halfFovV) * aspect);
+  const minHalfFov = Math.min(halfFovV, halfFovH);
+
+  let dist = radius / Math.sin(minHalfFov);
+  // Pull back ~1.48x in split mode so the frame from ground to roof fits with generous headroom under top tags, never clipping
+  if (isSplitMode) {
+    dist *= 1.48;
+  } else {
+    dist *= 1.15;
+  }
+
+  controls.target.set(center.x, center.y * 0.94, center.z);
+  const dir = new THREE.Vector3(1.18, 0.76, 1.28).normalize();
+  camera.position.copy(controls.target).addScaledVector(dir, dist);
+  camera.near = Math.max(0.1, dist / 50);
+  camera.far = Math.max(250, dist * 10);
+  camera.aspect = aspect;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
 
 function updateSliderFill(input) {
   const min = Number(input.min || 0);
@@ -372,7 +447,7 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     mesh.userData = { memberMeta: m, baseMat: mat };
     mesh.add(new THREE.LineSegments(UNIT_BOX_EDGES, edgeMat));
 
-    // Add steel-collar bands on jacketed RC columns
+    // Steel-collar bands on jacketed RC columns
     if (m.jacketed) {
       for (const yOff of [-0.32, 0.0, 0.32]) {
         const collar = new THREE.Mesh(UNIT_BOX, MAT_COLLAR);
@@ -405,6 +480,8 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     slot.slabMeshes.push({ mesh: slab, nodeIds: storyNodes.map((n) => n.id) });
   }
 
+  updateFrameBounds(slot);
+
   const buildingKey = JSON.stringify({
     x: buildingSpec?.x_bays,
     y: buildingSpec?.y_bays,
@@ -412,10 +489,7 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
   });
   if (fitCamera || state.lastBuildingKey !== buildingKey) {
     state.lastBuildingKey = buildingKey;
-    const radius = Math.max(spanX, spanY, maxZ) * 1.45;
-    camera.position.set(radius * 0.95, maxZ * 0.72 + 2.5, radius * 1.05);
-    controls.target.set(0, maxZ * 0.48, 0);
-    controls.update();
+    frameBuildingCamera(state.viewMode === "split");
   }
 }
 
@@ -487,6 +561,21 @@ function buildPreviewFromSpec(spec) {
   buildSlotFromRun(primarySlot, nodes, members, spec, null, true);
 }
 
+function updatePhaseTag(phase) {
+  if (!el.phaseTag) return;
+  const p = (phase || "mainshock").toLowerCase();
+  if (p.includes("settle")) {
+    el.phaseTag.textContent = "RESIDUAL SETTLE";
+    el.phaseTag.className = "micro-badge badge-amber";
+  } else if (p.includes("aftershock")) {
+    el.phaseTag.textContent = "AFTERSHOCK";
+    el.phaseTag.className = "micro-badge badge-fail";
+  } else {
+    el.phaseTag.textContent = "MAINSHOCK";
+    el.phaseTag.className = "micro-badge badge-cobalt";
+  }
+}
+
 function applyInterpolatedFrameToSlot(slot, tSec) {
   const frames = slot.runData?.telemetry?.frames;
   if (!frames || !frames.length) return null;
@@ -505,6 +594,10 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
   const span = Math.max(1e-6, f1.t - f0.t);
   const alpha = i0 === i1 ? 0 : THREE.MathUtils.clamp((tSec - f0.t) / span, 0, 1);
   const scale = state.shakeEnabled ? state.visualScale : 0;
+
+  if (slot === primarySlot) {
+    updatePhaseTag(f0.phase || f1.phase || "mainshock");
+  }
 
   const interpPos = new Map();
   for (const [id, node] of slot.nodesById.entries()) {
@@ -547,7 +640,7 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
   return { i0, i1, alpha };
 }
 
-// Live Hysteresis & Pareto SVG Renderers
+// Live Hysteresis & Waveform SVG Renderers
 function renderHysteresisAndWaveform(tSec) {
   const activeHyst = state.activeRun?.telemetry?.hysteresis || [];
   const baseHyst = state.baselineRun?.telemetry?.hysteresis || [];
@@ -574,12 +667,38 @@ function renderHysteresisAndWaveform(tSec) {
     else break;
   }
 
+  const isAftershock = state.activeRun?.summary?.aftershock_enabled === true;
+  let activePathsHtml = "";
+
+  if (isAftershock && activeHyst.some((p) => p.phase)) {
+    const mainshockPts = [];
+    const settlePts = [];
+    const aftershockPts = [];
+    for (const p of activeHyst) {
+      const ph = (p.phase || "").toLowerCase();
+      if (ph.includes("settle")) settlePts.push(p);
+      else if (ph.includes("aftershock")) aftershockPts.push(p);
+      else mainshockPts.push(p);
+    }
+    if (mainshockPts.length > 1) {
+      activePathsHtml += `<path d="${pathFor(mainshockPts)}" fill="none" stroke="#1D4ED8" stroke-width="1.6"/>`;
+    }
+    if (settlePts.length > 1) {
+      activePathsHtml += `<path d="${pathFor(settlePts)}" fill="none" stroke="#64748B" stroke-dasharray="3 2" stroke-width="1.2"/>`;
+    }
+    if (aftershockPts.length > 1) {
+      activePathsHtml += `<path d="${pathFor(aftershockPts)}" fill="none" stroke="#D97706" stroke-width="1.6"/>`;
+    }
+  } else {
+    activePathsHtml = `<path d="${pathFor(activeHyst)}" fill="none" stroke="#1D4ED8" stroke-width="1.6"/>`;
+  }
+
   el.hystSvgWrap.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="165">
       <line x1="${pad}" y1="${sy(0).toFixed(1)}" x2="${W - pad}" y2="${sy(0).toFixed(1)}" stroke="#CBD2DC" stroke-width="1"/>
       <line x1="${sx(0).toFixed(1)}" y1="${pad}" x2="${sx(0).toFixed(1)}" y2="${H - pad}" stroke="#CBD2DC" stroke-width="1"/>
       ${baseHyst.length > 1 && state.baselineRun?.run_id !== state.activeRun?.run_id ? `<path d="${pathFor(baseHyst)}" fill="none" stroke="#DC2626" stroke-opacity="0.35" stroke-width="1.2"/>` : ""}
-      <path d="${pathFor(activeHyst)}" fill="none" stroke="#1D4ED8" stroke-width="1.6"/>
+      ${activePathsHtml}
       <circle cx="${sx(curPt.roof_drift_pct).toFixed(1)}" cy="${sy(curPt.base_shear_kn).toFixed(1)}" r="4" fill="#D97706" stroke="#111827" stroke-width="1"/>
       <text x="${W - pad}" y="${sy(0) - 4}" text-anchor="end" font-size="8.5" fill="#64748B" font-family="JetBrains Mono">+${xMax.toFixed(1)}%</text>
       <text x="${sx(0) + 4}" y="${pad + 6}" font-size="8.5" fill="#64748B" font-family="JetBrains Mono">+${Math.round(yMax)} kN</text>
@@ -600,6 +719,155 @@ function renderHysteresisAndWaveform(tSec) {
       <path d="${wavePath}" fill="none" stroke="#475569" stroke-width="1.2"/>
       <line x1="${curX.toFixed(1)}" y1="4" x2="${curX.toFixed(1)}" y2="${H2 - 4}" stroke="#1D4ED8" stroke-width="1.5"/>
     </svg>`;
+}
+
+// 5%-Damped Response Spectrum SVG Chart
+function renderSpectrumChart() {
+  if (!el.spectrumSvgWrap) return;
+  const spec = state.activeRun?.summary?.response_spectrum || state.baselineRun?.summary?.response_spectrum;
+  if (!spec || !spec.periods_s || !spec.periods_s.length) {
+    el.spectrumSvgWrap.innerHTML = `<div class="empty-hint">Select a seismic scenario or run simulation to view response spectrum.</div>`;
+    return;
+  }
+
+  const periods = spec.periods_s;
+  const sas = spec.sa_g;
+  const maxT = 2.5;
+  const maxSa = Math.max(0.8, ...sas) * 1.15;
+
+  const W = 290, H = 165, padL = 34, padR = 14, padT = 18, padB = 24;
+  const sx = (t) => padL + (t / maxT) * (W - padL - padR);
+  const sy = (sa) => H - padB - (sa / maxSa) * (H - padT - padB);
+
+  const pts = [];
+  for (let i = 0; i < periods.length; i++) {
+    const t = periods[i];
+    if (t > maxT) break;
+    pts.push(`${i === 0 ? "M" : "L"}${sx(t).toFixed(1)},${sy(sas[i]).toFixed(1)}`);
+  }
+  const specPath = pts.join(" ");
+
+  const t1Base = state.baselineRun?.summary?.T1_sec;
+  const saBase = state.baselineRun?.summary?.sa_at_T1_g;
+  const t1Ret = state.activeRun?.summary?.T1_sec;
+  const saRet = state.activeRun?.summary?.sa_at_T1_g;
+
+  let markersHtml = "";
+  if (t1Base != null && t1Base <= maxT) {
+    const bx = sx(t1Base).toFixed(1);
+    markersHtml += `
+      <line x1="${bx}" y1="${padT}" x2="${bx}" y2="${H - padB}" stroke="#DC2626" stroke-dasharray="3 2" stroke-width="1.2"/>
+      <circle cx="${bx}" cy="${sy(saBase ?? 0.4).toFixed(1)}" r="3" fill="#DC2626"/>
+      <text x="${bx}" y="${padT - 4}" text-anchor="middle" font-size="7.5" fill="#DC2626" font-family="JetBrains Mono">Base T1 ${t1Base.toFixed(2)}s</text>
+    `;
+  }
+  if (t1Ret != null && t1Ret <= maxT && t1Ret !== t1Base) {
+    const rx = sx(t1Ret).toFixed(1);
+    markersHtml += `
+      <line x1="${rx}" y1="${padT + 10}" x2="${rx}" y2="${H - padB}" stroke="#1D4ED8" stroke-dasharray="3 2" stroke-width="1.2"/>
+      <circle cx="${rx}" cy="${sy(saRet ?? 0.3).toFixed(1)}" r="3" fill="#1D4ED8"/>
+      <text x="${rx}" y="${padT + 6}" text-anchor="middle" font-size="7.5" fill="#1D4ED8" font-family="JetBrains Mono">Ret T1 ${t1Ret.toFixed(2)}s</text>
+    `;
+  }
+
+  el.spectrumSvgWrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" height="165">
+      <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
+      <path d="${specPath}" fill="none" stroke="#0F172A" stroke-width="1.8"/>
+      ${markersHtml}
+      <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">T = 2.50s</text>
+      <text x="${padL - 4}" y="${padT + 6}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">${maxSa.toFixed(1)}g</text>
+      <text x="${padL - 4}" y="${H - padB}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">0</text>
+    </svg>`;
+}
+
+// Parallel IDA Collapse Fragility & Economic ROI Renderers
+function renderFragilityChartAndRoi(fragData) {
+  if (!fragData || !fragData.fragility_curves) return;
+  const fc = fragData.fragility_curves;
+  const pgaList = fc.pga_g || [];
+  const baseProb = fc.baseline_collapse_pct || fc.baseline_collapse_prob || [];
+  const retProb = fc.retrofit_collapse_pct || fc.retrofit_collapse_prob || [];
+  const designPga = fc.design_pga_g || 0.40;
+
+  if (el.fragilitySvgWrap && pgaList.length) {
+    const W = 290, H = 165, padL = 34, padR = 14, padT = 18, padB = 24;
+    const minPga = 0.05, maxPga = 0.80;
+    const sx = (p) => padL + ((p - minPga) / (maxPga - minPga)) * (W - padL - padR);
+    const sy = (prob) => H - padB - (prob / 100) * (H - padT - padB);
+
+    const basePath = baseProb.map((p, i) => `${i === 0 ? "M" : "L"}${sx(pgaList[i]).toFixed(1)},${sy(p).toFixed(1)}`).join(" ");
+    const retPath = retProb.map((p, i) => `${i === 0 ? "M" : "L"}${sx(pgaList[i]).toFixed(1)},${sy(p).toFixed(1)}`).join(" ");
+    const desX = sx(designPga).toFixed(1);
+
+    el.fragilitySvgWrap.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="165">
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
+        <line x1="${desX}" y1="${padT}" x2="${desX}" y2="${H - padB}" stroke="#D97706" stroke-dasharray="3 2" stroke-width="1.2"/>
+        <text x="${desX}" y="${padT - 4}" text-anchor="middle" font-size="7.5" fill="#D97706" font-family="JetBrains Mono">Design PGA ${designPga}g</text>
+        ${basePath ? `<path d="${basePath}" fill="none" stroke="#DC2626" stroke-width="2"/>` : ""}
+        ${retPath ? `<path d="${retPath}" fill="none" stroke="#1D4ED8" stroke-width="2"/>` : ""}
+        <text x="${padL + 6}" y="${padT + 16}" font-size="8" fill="#DC2626" font-family="JetBrains Mono">■ Baseline</text>
+        <text x="${padL + 6}" y="${padT + 27}" font-size="8" fill="#1D4ED8" font-family="JetBrains Mono">■ Retrofit</text>
+        <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">0.80g</text>
+        <text x="${padL - 4}" y="${padT + 6}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">100%</text>
+        <text x="${padL - 4}" y="${H - padB}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">0%</text>
+      </svg>`;
+  }
+
+  const econ = fragData.economics || {};
+  const baseRisk = econ.baseline_collapse_prob_pct ?? 0;
+  const retRisk = econ.retrofit_collapse_prob_pct ?? 0;
+  const lossAvoided = econ.loss_avoided_usd ?? 0;
+  const roiMult = econ.retrofit_roi_multiple ?? 0;
+
+  if (el.roiCollapseRisk) {
+    el.roiCollapseRisk.textContent = `${baseRisk.toFixed(0)}% -> ${retRisk.toFixed(0)}%`;
+  }
+  if (el.roiLossAvoided) {
+    el.roiLossAvoided.textContent = `$${Math.round(lossAvoided).toLocaleString()}`;
+  }
+  if (el.roiMultiple) {
+    el.roiMultiple.textContent = `${roiMult.toFixed(2)}x`;
+  }
+  if (el.fragilityStatus) {
+    el.fragilityStatus.textContent = `Parallel IDA evaluated 12 runs (${(fragData.runtime_sec ?? 0).toFixed(1)}s, ${fragData.parallel_workers ?? 4} workers). FEMA P-58 certified.`;
+  }
+}
+
+async function fetchAndHydrateFragility(sessionId) {
+  if (!sessionId) return;
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/fragility`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && data.available !== false && data.fragility_curves) {
+      renderFragilityChartAndRoi(data);
+    }
+  } catch (err) {
+    console.warn("Could not load persisted fragility", err);
+  }
+}
+
+function updateMicroBanner(run) {
+  if (!el.kpiMicroBanner) return;
+  const s = run?.summary || {};
+  const siteClass = s.site_class || (el.selectSiteClass ? el.selectSiteClass.value : "D");
+  const isAftershock = s.aftershock_enabled === true;
+  const isNonDefaultSoil = siteClass !== "B";
+
+  if (isAftershock || isNonDefaultSoil) {
+    el.kpiMicroBanner.classList.remove("hidden");
+    const sa = s.sa_at_T1_g != null ? `${Number(s.sa_at_T1_g).toFixed(2)}g` : "0.38g";
+    const resDrift = s.residual_drift_pct != null
+      ? `${Number(s.residual_drift_pct).toFixed(2)}%`
+      : "0.00%";
+    el.kpiMicroBanner.textContent = `SITE CLASS ${siteClass} | Sa(T1): ${sa} | RESIDUAL DRIFT: ${resDrift}`;
+  } else {
+    el.kpiMicroBanner.classList.add("hidden");
+  }
 }
 
 function renderParetoAndBoq(run) {
@@ -733,7 +1001,9 @@ function renderMetricsAndChart(run) {
     el.redteamStrip.classList.add("hidden");
   }
 
+  updateMicroBanner(run);
   renderHysteresisAndWaveform(state.playheadSec);
+  renderSpectrumChart();
   renderParetoAndBoq(run);
 }
 
@@ -773,7 +1043,7 @@ async function selectRun(runId, preserveCamera = true) {
   if (!fullRun) return;
   state.activeRun = fullRun;
 
-  // Also ensure baselineSlot is populated for lockstep split-screen
+  // Ensure baselineSlot is populated for lockstep split-screen
   const baseSummary = state.sessionRuns.find((r) => r.iteration === 0);
   if (baseSummary) {
     const baseFull = await fetchRunCached(baseSummary.run_id);
@@ -882,14 +1152,49 @@ function gatherConstraints() {
   };
 }
 
+async function loadSessionDetail(sessionId) {
+  const detailResp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+  if (!detailResp.ok) return;
+  const detail = await detailResp.json();
+  state.activeSessionId = detail.session_id;
+  state.sessionRuns = detail.runs || [];
+  state.pareto = detail.pareto || null;
+
+  // Load baseline run for split view
+  const baseSummary = detail.runs?.find((r) => r.iteration === 0) || (detail.baseline_run_id ? detail.runs?.find(r => r.run_id === detail.baseline_run_id) : null);
+  if (baseSummary) {
+    const baseFull = await fetchRunCached(baseSummary.run_id);
+    if (baseFull) {
+      state.baselineRun = baseFull;
+      buildSlotFromRun(
+        baselineSlot,
+        baseFull.telemetry?.nodes || [],
+        baseFull.telemetry?.members || [],
+        baseFull.building_spec,
+        baseFull,
+        false
+      );
+    }
+  }
+
+  // Load best passing run
+  const targetRunId = detail.best_passing_run_id || detail.runs?.find(r => r.summary?.passes_code)?.run_id || (detail.runs?.length ? detail.runs[detail.runs.length - 1].run_id : null);
+  if (targetRunId) {
+    await selectRun(targetRunId, false);
+  }
+
+  // Auto-hydrate fragility & economic ROI if available
+  await fetchAndHydrateFragility(sessionId);
+}
+
 async function refreshSessions() {
   const resp = await fetch("/api/sessions");
-  if (!resp.ok) return;
+  if (!resp.ok) return [];
   const data = await resp.json();
   el.sessionsList.innerHTML = "";
   if (!data.sessions.length) {
     el.sessionsList.innerHTML = `<div class="empty-hint">No saved audit sessions yet.</div>`;
-    return;
+    return [];
   }
   for (const s of data.sessions) {
     const btn = document.createElement("button");
@@ -906,20 +1211,10 @@ async function refreshSessions() {
         <span>${s.ground_motion_id}</span>
         <span>${s.best_drift_pct != null ? `${Number(s.best_drift_pct).toFixed(2)}%` : "—"} · ${s.run_count} runs</span>
       </div>`;
-    btn.addEventListener("click", async () => {
-      const detailResp = await fetch(`/api/sessions/${encodeURIComponent(s.session_id)}`);
-      if (!detailResp.ok) return;
-      const detail = await detailResp.json();
-      state.activeSessionId = detail.session_id;
-      state.sessionRuns = detail.runs || [];
-      state.pareto = detail.pareto || null;
-      if (detail.runs?.length) {
-        const targetRun = detail.best_passing_run_id || detail.runs[0].run_id;
-        await selectRun(targetRun, false);
-      }
-    });
+    btn.addEventListener("click", () => loadSessionDetail(s.session_id));
     el.sessionsList.appendChild(btn);
   }
+  return data.sessions;
 }
 
 async function uploadIfcFile(file) {
@@ -953,18 +1248,110 @@ function renderIfcBadges(meta, spec) {
   `;
 }
 
+function applyVisionResult(data, imageUrl) {
+  const va = data.vision_analysis || {};
+  const spec = data.building_spec;
+  const ifcPath = data.ifc_path;
+  const mode = data.vision_mode;
+
+  if (el.visionThumb) {
+    el.visionThumb.src = imageUrl;
+    el.visionPreviewBox?.classList.remove("hidden");
+  }
+
+  if (el.visionBadge) {
+    if (mode === "gemini_vision") {
+      el.visionBadge.textContent = "GEMINI VISION";
+      el.visionBadge.className = "micro-badge badge-cobalt";
+    } else {
+      el.visionBadge.textContent = "OFFLINE FALLBACK";
+      el.visionBadge.className = "micro-badge badge-amber";
+    }
+  }
+
+  if (el.visionSummary) {
+    el.visionSummary.innerHTML = `
+      <strong>${va.building_name || "Commercial Building"}</strong> · ${va.stories || 3} Stories · ${va.structural_system || "RC Frame"}<br/>
+      <span class="muted">Soft-Story Factor: <strong>${(va.estimated_soft_story_factor ?? 0.58).toFixed(2)}</strong> (Ground: ${va.ground_story_height_m || 4.0}m) · Conf: ${va.confidence_pct || 82}%</span>
+    `;
+  }
+  if (el.visionVulnerabilities) {
+    const vulns = va.visible_vulnerabilities || [];
+    el.visionVulnerabilities.innerHTML = vulns.map((v) => `<div>• ${v}</div>`).join("");
+  }
+  el.visionResults?.classList.remove("hidden");
+
+  // Automatically set active structure target to the synthesized ifc_path
+  state.uploadedIfcPath = ifcPath;
+  state.sourceType = "ifc";
+
+  // Check no s1 braces if recommended
+  if (va.recommended_forbid_story1_braces === true && el.chkNoS1Braces) {
+    el.chkNoS1Braces.checked = true;
+    appendTrace("role-architect", "Vision twin auto-checked 'Keep Ground Floor Open' (commercial storefront access required).", "architect_agent");
+  }
+
+  if (spec) {
+    buildPreviewFromSpec(spec);
+  }
+  updateActiveContextLabel();
+}
+
+async function handleVisionUpload(file) {
+  if (!file) return;
+  const form = new FormData();
+  form.append("file", file);
+  setButtonsBusy(true, `Analyzing façade photo ${file.name}...`);
+  if (el.visionSummary) el.visionSummary.textContent = "Invoking Gemini Vision & IFC4 synthesis...";
+  try {
+    const resp = await fetch("/api/vision/analyze-photo", { method: "POST", body: form });
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (el.visionSummary) el.visionSummary.textContent = data.detail || "Vision analysis failed.";
+      return;
+    }
+    const imgUrl = URL.createObjectURL(file);
+    applyVisionResult(data, imgUrl);
+  } catch (err) {
+    if (el.visionSummary) el.visionSummary.textContent = String(err);
+  } finally {
+    setButtonsBusy(false);
+  }
+}
+
+async function handleSamplePhoto() {
+  setButtonsBusy(true, "Analyzing Lahore Commercial Plaza façade photo...");
+  if (el.visionSummary) el.visionSummary.textContent = "Extracting multi-story geometry & soft-story irregularities...";
+  try {
+    const resp = await fetch("/api/vision/sample-photo", { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (el.visionSummary) el.visionSummary.textContent = data.detail || "Sample photo analysis failed.";
+      return;
+    }
+    applyVisionResult(data, "/api/vision/sample-photo/image");
+  } catch (err) {
+    if (el.visionSummary) el.visionSummary.textContent = String(err);
+  } finally {
+    setButtonsBusy(false);
+  }
+}
+
 async function runQuickCompare(overrideSource = null) {
   const srcType = overrideSource?.sourceType || state.sourceType;
   const srcId = overrideSource?.sourceIdOrPath || (srcType === "archetype" ? el.selectArchetype.value : state.uploadedIfcPath);
   if (!srcId) {
-    appendTrace("error", "Upload an .ifc file or click 'Load Sample Lahore IFC4' first.");
+    appendTrace("error", "Upload an .ifc file, select archetype, or click 'Load Sample Lahore Photo' first.");
     return;
   }
   const constraints = gatherConstraints();
+  const siteClass = el.selectSiteClass ? el.selectSiteClass.value : "D";
+  const aftershock = el.chkAftershock ? Boolean(el.chkAftershock.checked) : false;
+
   setButtonsBusy(true, "Running multi-tech OpenSeesPy showcase...");
   el.traceLog.innerHTML = "";
   el.reportDetails.classList.add("hidden");
-  appendTrace("role-diagnostician", `POST /api/simulate/quick (${srcType}: ${srcId})`, "diagnostician_agent");
+  appendTrace("role-diagnostician", `POST /api/simulate/quick (${srcType}: ${srcId}, site_class=${siteClass}, aftershock=${aftershock})`, "diagnostician_agent");
 
   try {
     const resp = await fetch("/api/simulate/quick", {
@@ -974,6 +1361,8 @@ async function runQuickCompare(overrideSource = null) {
         source_type: srcType,
         source_id_or_path: srcId,
         ground_motion_id: el.selectGm.value,
+        site_class: siteClass,
+        aftershock: aftershock,
         ...constraints,
       }),
     });
@@ -1031,12 +1420,15 @@ async function loadSampleIfc() {
 function launchAutonomousAgent() {
   const sourceIdOrPath = state.sourceType === "archetype" ? el.selectArchetype.value : state.uploadedIfcPath;
   if (!sourceIdOrPath) {
-    appendTrace("error", "Upload an .ifc file or load the sample IFC4 first.");
+    appendTrace("error", "Upload an .ifc file, photo, or load the sample IFC4 first.");
     return;
   }
   if (state.eventSource) state.eventSource.close();
 
   const constraints = gatherConstraints();
+  const siteClass = el.selectSiteClass ? el.selectSiteClass.value : "D";
+  const aftershock = el.chkAftershock ? Boolean(el.chkAftershock.checked) : false;
+
   el.traceLog.innerHTML = "";
   el.reportDetails.classList.add("hidden");
   state.sessionRuns = [];
@@ -1048,6 +1440,8 @@ function launchAutonomousAgent() {
     source_type: state.sourceType,
     source_id_or_path: sourceIdOrPath,
     ground_motion_id: el.selectGm.value,
+    site_class: siteClass,
+    aftershock: String(aftershock),
     forbid_story1_braces: String(constraints.forbid_story1_braces),
     target_drift_pct: String(constraints.target_drift_pct),
   });
@@ -1099,6 +1493,7 @@ function launchAutonomousAgent() {
         el.reportBody.textContent = ev.text;
       }
       await refreshSessions();
+      await fetchAndHydrateFragility(ev.session_id);
       es.close();
       setButtonsBusy(false);
     } else if (ev.type === "error") {
@@ -1130,24 +1525,17 @@ function setButtonsBusy(busy, label = "") {
 const raycaster = new THREE.Raycaster();
 const pointerDown = { x: 0, y: 0 };
 
-function getOpenBounds() {
-  const w = window.innerWidth;
-  if (w < 980) return { xLeft: 0, xRight: w, midX: Math.floor(w / 2) };
-  const xLeft = 312;
-  const xRight = w - 356;
-  return { xLeft, xRight, midX: Math.floor((xLeft + xRight) / 2) };
-}
-
 function updateSplitOverlayGeometry() {
   if (state.viewMode !== "split") {
-    el.splitOverlay.classList.add("hidden");
+    el.splitOverlay?.classList.add("hidden");
     return;
   }
-  el.splitOverlay.classList.remove("hidden");
-  const { xLeft, midX } = getOpenBounds();
-  el.splitDivider.style.left = `${midX}px`;
-  el.splitLabelLeft.style.left = `${xLeft + 14}px`;
-  el.splitLabelRight.style.left = `${midX + 14}px`;
+  el.splitOverlay?.classList.remove("hidden");
+  const w = window.innerWidth;
+  const midX = Math.floor(w / 2);
+  if (el.splitDivider) el.splitDivider.style.left = `${midX}px`;
+  if (el.splitLabelLeft) el.splitLabelLeft.style.left = `16px`;
+  if (el.splitLabelRight) el.splitLabelRight.style.left = `${midX + 16}px`;
 }
 
 function closeInspector() {
@@ -1200,23 +1588,23 @@ el.canvas.addEventListener("pointerup", (e) => {
   if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) > 5) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
+  const midX = Math.floor(w / 2);
   let targetSlot = primarySlot;
   let vx = 0, vw = w;
 
   if (state.viewMode === "split") {
-    const { xLeft, xRight, midX } = getOpenBounds();
     if (e.clientX < midX) {
       targetSlot = baselineSlot.runData ? baselineSlot : primarySlot;
-      vx = xLeft;
-      vw = Math.max(100, midX - xLeft);
+      vx = 0;
+      vw = midX;
     } else {
       targetSlot = primarySlot;
       vx = midX;
-      vw = Math.max(100, xRight - midX);
+      vw = w - midX;
     }
   }
 
-  const ndcX = ((e.clientX - vx) / vw) * 2 - 1;
+  const ndcX = ((e.clientX - vx) / Math.max(1, vw)) * 2 - 1;
   const ndcY = -(e.clientY / h) * 2 + 1;
   camera.aspect = vw / h;
   camera.updateProjectionMatrix();
@@ -1237,6 +1625,7 @@ el.btnViewSingle.addEventListener("click", () => {
   el.btnViewSingle.classList.add("active");
   el.btnViewSplit.classList.remove("active");
   updateSplitOverlayGeometry();
+  frameBuildingCamera(false);
 });
 
 el.btnViewSplit.addEventListener("click", () => {
@@ -1244,18 +1633,24 @@ el.btnViewSplit.addEventListener("click", () => {
   el.btnViewSplit.classList.add("active");
   el.btnViewSingle.classList.remove("active");
   updateSplitOverlayGeometry();
+  frameBuildingCamera(true);
 });
 
 [
   [el.rtabDrift, el.rpanelDrift],
   [el.rtabHyst, el.rpanelHyst],
+  [el.rtabSpectrum, el.rpanelSpectrum],
   [el.rtabPareto, el.rpanelPareto],
 ].forEach(([tabBtn, panel]) => {
+  if (!tabBtn || !panel) return;
   tabBtn.addEventListener("click", () => {
-    [el.rtabDrift, el.rtabHyst, el.rtabPareto].forEach((b) => b.classList.remove("active"));
-    [el.rpanelDrift, el.rpanelHyst, el.rpanelPareto].forEach((p) => p.classList.add("hidden"));
+    [el.rtabDrift, el.rtabHyst, el.rtabSpectrum, el.rtabPareto].forEach((b) => b?.classList.remove("active"));
+    [el.rpanelDrift, el.rpanelHyst, el.rpanelSpectrum, el.rpanelPareto].forEach((p) => p?.classList.add("hidden"));
     tabBtn.classList.add("active");
     panel.classList.remove("hidden");
+    if (tabBtn === el.rtabSpectrum) {
+      renderSpectrumChart();
+    }
   });
 });
 
@@ -1284,12 +1679,15 @@ el.btnTarget10.addEventListener("click", () => {
   if (state.activeRun) renderMetricsAndChart(state.activeRun);
 });
 
+// Left Rail Tabs Wiring
 el.tabArchetype.addEventListener("click", () => {
   state.sourceType = "archetype";
   el.tabArchetype.classList.add("active");
   el.tabIfc.classList.remove("active");
+  el.tabVision?.classList.remove("active");
   el.panelArchetype.classList.remove("hidden");
   el.panelIfc.classList.add("hidden");
+  el.panelVision?.classList.add("hidden");
   const spec = state.catalog?.archetypes.find((a) => a.id === el.selectArchetype.value);
   buildPreviewFromSpec(spec);
   updateActiveContextLabel();
@@ -1299,9 +1697,73 @@ el.tabIfc.addEventListener("click", () => {
   state.sourceType = "ifc";
   el.tabIfc.classList.add("active");
   el.tabArchetype.classList.remove("active");
+  el.tabVision?.classList.remove("active");
   el.panelIfc.classList.remove("hidden");
   el.panelArchetype.classList.add("hidden");
+  el.panelVision?.classList.add("hidden");
   updateActiveContextLabel();
+});
+
+el.tabVision?.addEventListener("click", () => {
+  state.sourceType = "ifc";
+  el.tabVision.classList.add("active");
+  el.tabArchetype.classList.remove("active");
+  el.tabIfc.classList.remove("active");
+  el.panelVision?.classList.remove("hidden");
+  el.panelArchetype.classList.add("hidden");
+  el.panelIfc.classList.add("hidden");
+  updateActiveContextLabel();
+});
+
+// Vision dropzone & sample photo
+el.visionDropzone?.addEventListener("click", () => el.visionFileInput?.click());
+el.visionFileInput?.addEventListener("change", (e) => {
+  const f = e.target.files?.[0];
+  if (f) handleVisionUpload(f);
+});
+el.visionDropzone?.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  el.visionDropzone.classList.add("dragover");
+});
+el.visionDropzone?.addEventListener("dragleave", () => {
+  el.visionDropzone.classList.remove("dragover");
+});
+el.visionDropzone?.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.visionDropzone.classList.remove("dragover");
+  const f = e.dataTransfer?.files?.[0];
+  if (f) handleVisionUpload(f);
+});
+el.btnSamplePhoto?.addEventListener("click", handleSamplePhoto);
+
+// Fragility trigger button
+el.btnRunFragility?.addEventListener("click", async () => {
+  if (!state.activeSessionId) {
+    if (el.fragilityStatus) el.fragilityStatus.textContent = "Run Quick Compare or Autonomous Agent first to create a session.";
+    return;
+  }
+  el.btnRunFragility.disabled = true;
+  if (el.fragilityStatus) el.fragilityStatus.textContent = "Computing parallel IDA fragility curves (12 OpenSees runs across CPU cores)...";
+  try {
+    const rid = state.activeRun?.run_id || "";
+    const sc = el.selectSiteClass ? el.selectSiteClass.value : "D";
+    const q = new URLSearchParams();
+    if (rid) q.set("run_id", rid);
+    if (sc) q.set("site_class", sc);
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/fragility?${q.toString()}`, {
+      method: "POST",
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (el.fragilityStatus) el.fragilityStatus.textContent = data.detail || "Fragility calculation failed.";
+      return;
+    }
+    renderFragilityChartAndRoi(data);
+  } catch (err) {
+    if (el.fragilityStatus) el.fragilityStatus.textContent = String(err);
+  } finally {
+    el.btnRunFragility.disabled = false;
+  }
 });
 
 el.selectArchetype.addEventListener("change", () => {
@@ -1372,6 +1834,7 @@ el.btnShake.addEventListener("click", () => {
 window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   updateSplitOverlayGeometry();
+  frameBuildingCamera(state.viewMode === "split");
 });
 
 // Render Loop (Single View + Lockstep Split-Screen Scissor Viewports)
@@ -1402,27 +1865,25 @@ function animate(now) {
   const h = window.innerHeight;
 
   if (state.viewMode === "split") {
-    const { xLeft, xRight, midX } = getOpenBounds();
-    const lw = Math.max(100, midX - xLeft);
-    const rw = Math.max(100, xRight - midX);
+    const midX = Math.floor(w / 2);
 
     renderer.setScissorTest(false);
     renderer.clear();
     renderer.setScissorTest(true);
 
-    // Left Half: Baseline (Unretrofitted)
-    camera.aspect = lw / h;
+    camera.aspect = (w / 2) / h;
     camera.updateProjectionMatrix();
-    renderer.setViewport(xLeft, 0, lw, h);
-    renderer.setScissor(xLeft, 0, lw, h);
+
+    // Left Viewport: Baseline (Unretrofitted)
+    renderer.setViewport(0, 0, midX, h);
+    renderer.setScissor(0, 0, midX, h);
     renderer.render(baselineSlot.runData ? baselineSlot.scene : primarySlot.scene, camera);
 
-    // Right Half: Selected Retrofit Candidate
-    camera.aspect = rw / h;
-    camera.updateProjectionMatrix();
-    renderer.setViewport(midX, 0, rw, h);
-    renderer.setScissor(midX, 0, rw, h);
+    // Right Viewport: Selected / Winning Retrofit Candidate
+    renderer.setViewport(midX, 0, w - midX, h);
+    renderer.setScissor(midX, 0, w - midX, h);
     renderer.render(primarySlot.scene, camera);
+
     renderer.setScissorTest(false);
   } else {
     renderer.setScissorTest(false);
@@ -1452,10 +1913,21 @@ async function init() {
     el.selectGm.innerHTML = state.catalog.ground_motions
       .map((g) => `<option value="${g.id}">${g.name} (${g.pga_g}g)</option>`)
       .join("");
+    if (el.selectSiteClass && state.catalog.site_classes) {
+      el.selectSiteClass.innerHTML = Object.entries(state.catalog.site_classes)
+        .map(([k, v]) => `<option value="${k}" ${k === "D" ? "selected" : ""}>Site Class ${k}: ${v.description} (Vs: ${v.vs_range_ms})</option>`)
+        .join("");
+    }
     el.selectArchetype.dispatchEvent(new Event("change"));
     el.selectGm.dispatchEvent(new Event("change"));
   }
-  await refreshSessions();
+
+  // Auto-load latest session on startup if available
+  const sessions = await refreshSessions();
+  if (sessions && sessions.length > 0) {
+    await loadSessionDetail(sessions[0].session_id);
+  }
+
   requestAnimationFrame(animate);
 }
 

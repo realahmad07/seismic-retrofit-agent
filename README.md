@@ -6,6 +6,9 @@
 [![IfcOpenShell](https://img.shields.io/badge/IfcOpenShell-IFC4-blueviolet.svg)](http://ifcopenshell.org/)
 [![Google ADK](https://img.shields.io/badge/Google%20ADK-Agentic%20AI-4285F4.svg)](https://github.com/google/agent-development-kit)
 [![ReportLab](https://img.shields.io/badge/ReportLab-Vector%20PDF-critical.svg)](https://www.reportlab.com/)
+[![Three.js](https://img.shields.io/badge/Three.js-Daylight%20CAD-informational.svg)](https://threejs.org/)
+[![BCP-2021](https://img.shields.io/badge/BCP--2021-Life--Safety%20%E2%89%A42.0%25-success.svg)](https://pec.org.pk/)
+[![FEMA P-58](https://img.shields.io/badge/FEMA%20P--58-Resilience%20%26%20ROI-yellowgreen.svg)](https://www.fema.gov/)
 
 ---
 
@@ -43,7 +46,7 @@
 
 ---
 
-## Complete Evolutionary Roadmap (Steps 1 through 9C)
+## Complete Evolutionary Roadmap (Steps 1 through 9D)
 
 Below is the detailed chronological breakdown of every engineering milestone implemented in SeismicGuard, complete with core responsibilities, file references, and deterministic test sample outputs.
 
@@ -62,6 +65,7 @@ Below is the detailed chronological breakdown of every engineering milestone imp
 | **9A** | **Soil Site Classes, Response Spectrum & Aftershocks** | `engine/archetypes.py`, `engine/spectrum.py` | `test_step9a.py` | <span style="color:green">**PASSED**</span> |
 | **9B** | **Photo-to-Physics Gemini Vision Digital Twin** | `engine/vision_twin.py`, `engine/ifc_generator.py`| `test_step9b.py` | <span style="color:green">**PASSED**</span> |
 | **9C** | **Parallel IDA Fragility & FEMA P-58 Economic ROI** | `engine/fragility.py`, `agent/store.py`, `app.py` | `test_step9c.py` | <span style="color:green">**PASSED**</span> |
+| **9D** | **Swiss Daylight CAD Web Studio & Vision-to-Twin E2E** | `static/index.html`, `static/styles.css`, `static/app.js` | `test_step9d.py` | <span style="color:green">**PASSED**</span> |
 
 ---
 
@@ -261,14 +265,34 @@ Below is the detailed chronological breakdown of every engineering milestone imp
   Exported PDF dossier successfully verified: 16,091 bytes (valid %PDF-1.4, 3 pages)
   ```
 
+### Step 9D: Swiss Architectural Daylight CAD Web Studio & End-to-End Pipeline
+- **Goal**: Full-stack integration of Vision Photo-to-Physics, Multi-Hazard Soil & Aftershock Scenarios, 5%-Damped Elastic Response Spectrum, Parallel IDA Collapse Fragility S-Curves, and FEMA P-58 Economic Resilience into an interactive, human-in-the-loop Swiss Architectural Daylight CAD Web Studio.
+- **Key Files**: `static/index.html`, `static/styles.css`, `static/app.js`, `test_step9d.py`
+- **Core Implementation**:
+  - **Structure Source Switcher & Vision Panel**: Seamless 3-way toggle (`Archetype` | `OpenBIM (.ifc)` | `Photo (Vision)`). The Vision panel provides drag-and-drop / file upload (`POST /api/vision/analyze-photo`), sample Lahore plaza loading (`POST /api/vision/sample-photo`), instant thumbnail preview (`/api/vision/sample-photo/image`), mode badge indicator (`GEMINI VISION` cobalt or `OFFLINE FALLBACK` amber), vulnerability summary, automated IFC digital twin assignment (`source_type="ifc"`), and intelligent soft-story constraint pre-selection (`#chk-no-s1-braces`).
+  - **Multi-Hazard Seismic Scenarios**: Integrated BCP-2021 Soil Site Class selector (`A` through `E`) and cumulative aftershock toggle (`#chk-aftershock`), propagated through both deterministic quick simulation (`POST /api/simulate/quick`) and live 4-agent SSE streams (`GET /api/agent/stream`).
+  - **Precision 3D Split-Compare Camera Framing**: Built with Three.js daylight CAD shaders on `#ECEEF1` canvas. Employs dynamic building geometry bounding-sphere calculations and zero-clipping `frameBuildingCamera(isSplitMode)` with automatic 1.48x distance pullback in split comparison mode, ensuring the entire structure fits with headroom beneath upper HUD tags. The render loop supports synchronous dual-viewport scissor rendering comparing unretrofitted baseline against optimized retrofit.
+  - **Engineering Telemetry & Fragility Suite**: Right rail 4-tab workbench (`Drift & Trace`, `Hysteresis`, `Spectrum & IDA`, `Pareto & BOQ`). The `Spectrum & IDA` panel renders 5%-damped elastic response spectrum SVG charts ($0.05s-2.50s$) with $T_1$ modal markers, on-demand Parallel IDA execution (`POST /api/sessions/{id}/fragility`), dual collapse fragility S-curves ($0.05g-0.80g$), and 3-cell FEMA P-58 Economic Resilience ROI strip (Risk Drop, Loss Avoided, Capital ROI multiple).
+  - **Timeline Scrubber & Phase Tracking**: Interactive animation controls synchronized with `#phase-tag` (`MAINSHOCK`, `RESIDUAL SETTLE`, `AFTERSHOCK`).
+  - **Swiss CAD Design System**: Strict `#ECEEF1` architectural canvas, translucent `#F8F9FB` glass panels, `1px solid #D4D8E0` structural hairlines, crisp 3px–6px corners, Inter + JetBrains Mono tabular typography, and absolute zero pill buttons (`border-radius: 9999px` strictly banned).
+- **Test Sample Output (`test_step9d.py`)**:
+  ```text
+  [PASS] Part A: Frontend Surface Integrity verified successfully.
+  [PASS] Vision sample synthesized IFC at: uploads/vision_43d33be0.ifc
+  [PASS] Quick simulate session 'quick_dc44f43b', winning run 'run_1_902e884c', spectrum with 35 points
+  [PASS] Fragility & Resilience verified: 6 IDA points, 16 S-curve points, ROI multiple = 6.39x
+  [PASS] Exported IFC verified: 34,664 characters starting with ISO-10303-21;
+  [PASS] Exported PDF verified: 16,605 bytes (> 8 KB)
+  ```
+
 ---
 
 ## Complete Test Suite Verification Output
 
-The full regression suite runs across all evolutionary milestones in under 2.5 minutes using Python 3.12:
+The full regression suite runs across all evolutionary milestones in under 3 minutes using Python 3.12:
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest test_step9c.py test_step9b.py test_step9a.py test_step8.py test_api.py -v
+.\.venv\Scripts\python.exe -m pytest test_step9d.py test_step9c.py test_step9b.py test_step9a.py test_step8.py test_step7.py test_step6.py test_api.py -v
 ```
 
 ```text
@@ -276,19 +300,23 @@ The full regression suite runs across all evolutionary milestones in under 2.5 m
 platform win32 -- Python 3.12.7, pytest-9.2.0, pluggy-1.7.0
 rootdir: C:\Users\Ali Computers\seismic-retrofit-agent
 plugins: anyio-4.16.0, platformdirs-4.14.9
-collected 9 items
+collected 13 items
 
-test_step9c.py::test_step9c_end_to_end PASSED                            [ 11%]
-test_step9b.py::test_generalized_ifc_round_trip PASSED                   [ 22%]
-test_step9b.py::test_vision_endpoints_and_e2e_physics PASSED             [ 33%]
-test_step9a.py::test_soil_amplification_and_spectrum PASSED              [ 44%]
-test_step9a.py::test_mainshock_aftershock_continuity PASSED              [ 55%]
-test_step9a.py::test_fast_frameless_mode PASSED                          [ 66%]
-test_step9a.py::test_api_step9a PASSED                                   [ 77%]
-test_step8.py::test_step8 PASSED                                         [ 88%]
+test_step9d.py::test_part_a_frontend_surface_integrity PASSED            [  7%]
+test_step9d.py::test_part_b_full_e2e_pipeline PASSED                     [ 15%]
+test_step9c.py::test_step9c_end_to_end PASSED                            [ 23%]
+test_step9b.py::test_generalized_ifc_round_trip PASSED                   [ 30%]
+test_step9b.py::test_vision_endpoints_and_e2e_physics PASSED             [ 38%]
+test_step9a.py::test_soil_amplification_and_spectrum PASSED              [ 46%]
+test_step9a.py::test_mainshock_aftershock_continuity PASSED              [ 53%]
+test_step9a.py::test_fast_frameless_mode PASSED                          [ 61%]
+test_step9a.py::test_api_step9a PASSED                                   [ 69%]
+test_step8.py::test_step8 PASSED                                         [ 76%]
+test_step7.py::test_step7 PASSED                                         [ 84%]
+test_step6.py::test_step6 PASSED                                         [ 92%]
 test_api.py::test_api PASSED                                             [100%]
 
-================== 9 passed, 1 warning in 124.12s (0:02:04) ===================
+================= 13 passed, 3 warnings in 175.06s (0:02:55) ==================
 ```
 
 ---

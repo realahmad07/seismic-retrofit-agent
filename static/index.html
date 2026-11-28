@@ -74,9 +74,10 @@
   <aside class="hud-rail hud-left hud-panel custom-scroll">
     <div class="rail-section">
       <span class="section-label">STRUCTURE SOURCE</span>
-      <div class="segmented" role="tablist">
+      <div class="segmented segmented-3" role="tablist">
         <button id="tab-archetype" class="seg-btn active" type="button">Archetype</button>
         <button id="tab-ifc" class="seg-btn" type="button">OpenBIM (.ifc)</button>
+        <button id="tab-vision" class="seg-btn" type="button">Photo (Vision)</button>
       </div>
 
       <div id="panel-archetype" class="source-panel">
@@ -93,12 +94,48 @@
         <button id="btn-sample-ifc" class="btn btn-secondary btn-compact" type="button">Load Sample Lahore IFC4</button>
         <div id="ifc-badges" class="ifc-badges hidden"></div>
       </div>
+
+      <div id="panel-vision" class="source-panel hidden">
+        <div id="vision-dropzone" class="dropzone" tabindex="0">
+          <input id="vision-file-input" type="file" accept=".jpg,.jpeg,.png,.webp" hidden />
+          <div class="dropzone-title">Drop photo or click to browse</div>
+          <div class="dropzone-sub">JPG, PNG, WEBP façade image for Vision AI</div>
+        </div>
+        <button id="btn-sample-photo" class="btn btn-secondary btn-compact" type="button">Load Sample Lahore Plaza Photo</button>
+        <div id="vision-preview-box" class="vision-preview-box hidden">
+          <img id="vision-thumb" class="vision-thumb" alt="Building Façade Preview" />
+        </div>
+        <div id="vision-results" class="vision-results hidden">
+          <div class="vision-header-row">
+            <span class="section-label" style="margin:0;">EXTRACTION READOUT</span>
+            <span id="vision-badge" class="micro-badge badge-neutral">STANDBY</span>
+          </div>
+          <div id="vision-summary" class="vision-summary mono-xs"></div>
+          <div id="vision-vulnerabilities" class="vision-vulnerabilities mono-xs"></div>
+        </div>
+      </div>
     </div>
 
     <div class="rail-section">
       <span class="section-label">SEISMIC SCENARIO</span>
       <select id="select-gm" class="hud-select"></select>
       <div id="gm-meta" class="meta-box mono-xs"></div>
+      <div class="scenario-field" style="margin-top:7px;">
+        <span class="section-label" style="font-size:9.5px; margin-bottom:3px;">SOIL SITE CLASS (BCP-2021)</span>
+        <select id="select-site-class" class="hud-select">
+          <option value="A">Site Class A: Hard Rock (Vs &gt; 1500 m/s)</option>
+          <option value="B">Site Class B: Rock (760 &lt; Vs &le; 1500 m/s)</option>
+          <option value="C">Site Class C: Very Dense Soil / Soft Rock (360 &lt; Vs &le; 760 m/s)</option>
+          <option value="D" selected>Site Class D: Stiff Soil (180 &le; Vs &le; 360 m/s)</option>
+          <option value="E">Site Class E: Soft Clay Soil (Vs &lt; 180 m/s)</option>
+        </select>
+      </div>
+      <div style="margin-top:8px;">
+        <label class="checkbox-row">
+          <input id="chk-aftershock" type="checkbox" />
+          <span>Include Major Aftershock (Cumulative Damage)</span>
+        </label>
+      </div>
     </div>
 
     <details class="rail-section constraints-details" open>
@@ -177,12 +214,14 @@
           <div id="m-carbon" class="metric-v mono">—</div>
         </div>
       </div>
+      <div id="kpi-micro-banner" class="kpi-micro-banner hidden"></div>
     </div>
 
-    <!-- 3-Tab Pro Telemetry Switcher -->
+    <!-- 4-Tab Pro Telemetry Switcher -->
     <div class="right-tabs">
       <button id="rtab-drift" class="right-tab active" type="button">Drift &amp; Trace</button>
       <button id="rtab-hyst" class="right-tab" type="button">Hysteresis</button>
+      <button id="rtab-spectrum" class="right-tab" type="button">Spectrum &amp; IDA</button>
       <button id="rtab-pareto" class="right-tab" type="button">Pareto &amp; BOQ</button>
     </div>
 
@@ -242,6 +281,47 @@
       </div>
     </div>
 
+    <!-- Tab 3: 5%-Damped Response Spectrum & Parallel Collapse Fragility (IDA) -->
+    <div id="rpanel-spectrum" class="right-tab-panel hidden">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">RESPONSE SPECTRUM 5% DAMPED (Sa vs. T)</span>
+          <span id="spectrum-meta" class="mono-xs muted">BCP-2021</span>
+        </div>
+        <div id="spectrum-svg-wrap" class="chart-box">
+          <div class="empty-hint">Select a seismic scenario to view response spectrum.</div>
+        </div>
+      </div>
+
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">PARALLEL COLLAPSE FRAGILITY (IDA) &amp; ROI</span>
+          <span class="micro-badge badge-neutral">FEMA P-58</span>
+        </div>
+        <button id="btn-run-fragility" class="btn btn-primary btn-compact" type="button">
+          Run Parallel Fragility &amp; ROI (12 Runs)
+        </button>
+        <div id="fragility-status" class="mono-xs muted fragility-status-box">Ready to evaluate baseline vs. retrofit collapse vulnerability across 12 OpenSees runs.</div>
+        <div id="fragility-svg-wrap" class="chart-box" style="margin-top: 8px;">
+          <div class="empty-hint">Run fragility analysis to render collapse probability S-curves.</div>
+        </div>
+        <div class="roi-strip">
+          <div class="roi-cell">
+            <div class="metric-k">COLLAPSE RISK</div>
+            <div id="roi-collapse-risk" class="metric-v mono">—</div>
+          </div>
+          <div class="roi-cell">
+            <div class="metric-k">LOSS AVOIDED</div>
+            <div id="roi-loss-avoided" class="metric-v mono">—</div>
+          </div>
+          <div class="roi-cell">
+            <div class="metric-k">RETROFIT ROI</div>
+            <div id="roi-multiple" class="metric-v mono">—</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Tab 3: Interactive Pareto Frontier + Itemized BOQ -->
     <div id="rpanel-pareto" class="right-tab-panel hidden">
       <div class="rail-section">
@@ -270,6 +350,7 @@
       </div>
       <div class="playback-bar">
         <button id="btn-play" class="play-btn" type="button" disabled>Play</button>
+        <span id="phase-tag" class="micro-badge badge-neutral">MAINSHOCK</span>
         <input id="scrubber" class="cad-slider scrubber" type="range" min="0" max="1000" value="0" disabled />
         <span id="time-readout" class="mono-xs time-readout">0.00s / 0.00s</span>
         <div class="scale-control">

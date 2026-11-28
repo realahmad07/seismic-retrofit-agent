@@ -285,5 +285,9 @@ def main() -> None:
     )
 
 
+def test_step6() -> None:
+    main()
+
+
 if __name__ == "__main__":
     main()
