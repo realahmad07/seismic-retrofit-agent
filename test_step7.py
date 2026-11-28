@@ -20,7 +20,7 @@ from agent.tools import (
     run_baseline_simulation,
     run_red_team_stress_test,
     submit_red_team_verdict,
-    test_multi_tech_retrofit,
+    test_multi_tech_retrofit as tool_test_multi_tech_retrofit,
 )
 from engine.schemas import RetrofitConstraints
 
@@ -86,7 +86,7 @@ def run_part_a_deterministic() -> None:
             }
         ]
     )
-    viol = test_multi_tech_retrofit(
+    viol = tool_test_multi_tech_retrofit(
         s1_brace_attempt, "[]", "[]", "Attempt Story 1 brace", ctx
     )
     assert (
@@ -112,7 +112,7 @@ def run_part_a_deterministic() -> None:
             for g in (0, 1)
         ]
     )
-    cand_x_only = test_multi_tech_retrofit(
+    cand_x_only = tool_test_multi_tech_retrofit(
         x_only_braces, "[]", "[]", "X-axis-only diagonal braces (no Y bracing)", ctx
     )
     assert cand_x_only["passes_code"] is True
@@ -173,7 +173,7 @@ def run_part_a_deterministic() -> None:
             for g in (0, 2)
         ]
     )
-    cand_xy = test_multi_tech_retrofit(
+    cand_xy = tool_test_multi_tech_retrofit(
         upper_y_braces,
         xy_dampers,
         s1_jacket,
@@ -226,7 +226,7 @@ def run_part_a_deterministic() -> None:
             for g in (0, 2)
         ]
     )
-    cand_brace = test_multi_tech_retrofit(
+    cand_brace = tool_test_multi_tech_retrofit(
         xy_braces, "[]", "[]", "Symmetric X+Y Steel Braces (S1-S3)", ctx
     )
     assert cand_brace["passes_code"] is True
@@ -304,6 +304,11 @@ async def run_part_b_live() -> None:
     print(
         f"PART B PASSED: Live 4-agent pipeline certified {cert_id} (agents={sorted(agents_seen)})."
     )
+
+
+def test_step7() -> None:
+    load_dotenv()
+    run_part_a_deterministic()
 
 
 def main() -> None:
