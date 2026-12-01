@@ -206,3 +206,5 @@ class SimulationResult(BaseModel):
     aftershock_max_drift_pct: float = Field(default=0.0, ge=0.0)
     sa_at_T1_g: float = Field(default=0.0, ge=0.0)
     response_spectrum: dict[str, Any] = Field(default_factory=dict)
+    modal_periods_s: list[float] = Field(default_factory=list)
+    modal_summary: list[dict[str, Any]] = Field(default_factory=list)

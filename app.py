@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent.seismic_agent import run_retrofit_session_stream
 from agent.store import run_store
@@ -26,11 +26,22 @@ from engine.archetypes import (
     SiteClass,
     get_archetype,
     get_ground_motion,
+    list_all_ground_motions,
+    register_custom_ground_motion,
 )
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
-from engine.pdf_report import generate_engineering_dossier_pdf
+from engine.pdf_report import (
+    generate_engineering_dossier_pdf,
+    generate_portfolio_triage_pdf,
+)
+from engine.portfolio import (
+    MUNICIPAL_PORTFOLIO_PRESETS,
+    USD_TO_PKR,
+    run_municipal_portfolio_triage,
+    solve_municipal_knapsack,
+)
 from engine.schemas import (
     BraceSpec,
     BuildingSpec,
@@ -40,7 +51,9 @@ from engine.schemas import (
     RetrofitPlan,
     SimulationResult,
 )
+from engine.seismograph import ensure_sample_at2, parse_seismograph_bytes
 from engine.solver import run_simulation
+from engine.spectrum import compute_response_spectrum
 from engine.vision_twin import analyze_building_photo, ensure_sample_building_photo
 
 load_dotenv()
@@ -60,6 +73,9 @@ if not SAMPLE_IFC_PATH.is_file():
     generate_sample_ifc(str(SAMPLE_IFC_PATH))
 SAMPLE_PHOTO_PATH = Path(
     ensure_sample_building_photo(str(SAMPLES_DIR / "lahore_plaza_photo.png"))
+)
+SAMPLE_AT2_PATH = Path(
+    ensure_sample_at2(str(SAMPLES_DIR / "kashmir_2005_nearfault.at2"))
 )
 
 app = FastAPI(
@@ -81,6 +97,104 @@ class QuickSimulateRequest(BaseModel):
     max_base_shear_ratio: float | None = None
     site_class: SiteClass = "D"
     aftershock: bool = False
+
+
+class CustomSimulateRequest(BaseModel):
+    braces: list[BraceSpec] = Field(default_factory=list)
+    dampers: list[DamperSpec] = Field(default_factory=list)
+    jackets: list[ColumnJacketSpec] = Field(default_factory=list)
+    label: str = "Manual 3D Edit"
+    run_red_team: bool = False
+    base_run_id: str | None = None
+
+
+class CopilotRequest(BaseModel):
+    message: str = Field(..., min_length=1)
+    active_run_id: str | None = None
+
+
+class PortfolioTriageRequest(BaseModel):
+    budget_usd: float | None = None
+    budget_pkr: float | None = None
+    ground_motion_id: str = "muzaffarabad_2005_z4"
+    objective: Literal["lives_and_value", "lives_only", "max_roi"] = "lives_and_value"
+    include_active_session_id: str | None = None
+    forbid_story1_braces: bool = False
+
+
+class PortfolioReallocateRequest(BaseModel):
+    budget_usd: float = Field(..., ge=0.0)
+    objective: Literal["lives_and_value", "lives_only", "max_roi"] = "lives_and_value"
+
+
+def _validate_retrofit_grid_bounds(
+    building: BuildingSpec,
+    braces: Sequence[BraceSpec],
+    dampers: Sequence[DamperSpec],
+    jackets: Sequence[ColumnJacketSpec],
+) -> None:
+    """Validate that all brace, damper, and column jacket indices lie within BuildingSpec bounds."""
+    n_stories = len(building.story_heights)
+    n_x_bays = len(building.x_bays)
+    n_y_bays = len(building.y_bays)
+
+    def _check_bay_element(kind: str, idx: int, item: BraceSpec | DamperSpec) -> None:
+        if not (1 <= item.story <= n_stories):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{kind}[{idx}] story={item.story} is out of bounds "
+                    f"(valid: 1..{n_stories})."
+                ),
+            )
+        if item.axis == "X":
+            if not (0 <= item.bay_index < n_x_bays):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] bay_index={item.bay_index} is out of bounds "
+                        f"for axis='X' (valid: 0..{n_x_bays - 1})."
+                    ),
+                )
+            if not (0 <= item.grid_line <= n_y_bays):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] grid_line={item.grid_line} is out of bounds "
+                        f"for axis='X' (valid: 0..{n_y_bays})."
+                    ),
+                )
+        else:
+            if not (0 <= item.bay_index < n_y_bays):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] bay_index={item.bay_index} is out of bounds "
+                        f"for axis='Y' (valid: 0..{n_y_bays - 1})."
+                    ),
+                )
+            if not (0 <= item.grid_line <= n_x_bays):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] grid_line={item.grid_line} is out of bounds "
+                        f"for axis='Y' (valid: 0..{n_x_bays})."
+                    ),
+                )
+
+    for idx, brace in enumerate(braces):
+        _check_bay_element("braces", idx, brace)
+    for idx, damper in enumerate(dampers):
+        _check_bay_element("dampers", idx, damper)
+    for idx, jacket in enumerate(jackets):
+        if not (1 <= jacket.story <= n_stories):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"jackets[{idx}] story={jacket.story} is out of bounds "
+                    f"(valid: 1..{n_stories})."
+                ),
+            )
 
 
 def _is_gemini_configured() -> bool:
@@ -295,7 +409,7 @@ def api_catalog() -> dict[str, Any]:
     """Return available Pakistani building archetypes, ground motions, site classes, and sample IFC4 model."""
     return {
         "archetypes": [spec.model_dump() for spec in ARCHETYPES.values()],
-        "ground_motions": [gm.model_dump() for gm in GROUND_MOTIONS.values()],
+        "ground_motions": list_all_ground_motions(),
         "site_classes": SITE_CLASSES,
         "sample_ifc": {
             "path": "samples/lahore_plaza_3f.ifc",
@@ -303,7 +417,73 @@ def api_catalog() -> dict[str, Any]:
             "available": SAMPLE_IFC_PATH.is_file(),
         },
         "sample_photo_url": "/api/vision/sample-photo/image",
+        "sample_at2_available": SAMPLE_AT2_PATH.is_file(),
     }
+
+
+def _register_parsed_seismograph(parsed: dict[str, Any], gm_id: str) -> dict[str, Any]:
+    """Register a parsed seismograph into the custom registry and return API payload."""
+    spec = register_custom_ground_motion(
+        gm_id=gm_id,
+        name=parsed["name"],
+        acc_g=parsed["acc_g"],
+        dt=parsed["dt"],
+        pga_g=parsed["pga_g"],
+        duration_s=parsed["duration_s"],
+        dominant_freq_hz=parsed["dominant_freq_hz"],
+        source_format=parsed["format"],
+        filename=parsed["filename"],
+    )
+    spectrum = compute_response_spectrum(parsed["acc_g"], parsed["dt"])
+    return {
+        "id": spec.id,
+        "name": spec.name,
+        "pga_g": spec.pga_g,
+        "dt": spec.dt,
+        "duration_s": spec.duration_s,
+        "dominant_freq_hz": spec.dominant_freq_hz,
+        "format": parsed["format"],
+        "points_count": parsed["points_count"],
+        "response_spectrum": spectrum,
+    }
+
+
+@app.post("/api/ground-motions/upload")
+async def api_upload_ground_motion(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Upload and parse a real PEER NGA .AT2 or .CSV seismograph record (max 5 MB)."""
+    filename = file.filename or "record.at2"
+    content = await file.read()
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(
+            status_code=400, detail="Seismograph file exceeds 5 MB limit."
+        )
+    try:
+        parsed = parse_seismograph_bytes(content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Failed to parse seismograph: {exc}"
+        ) from exc
+
+    gm_id = f"custom_{uuid4().hex[:8]}"
+    return _register_parsed_seismograph(parsed, gm_id)
+
+
+@app.post("/api/ground-motions/sample-at2")
+def api_sample_at2_ground_motion() -> dict[str, Any]:
+    """Parse and register the built-in Kashmir 2005 Near-Fault PEER .AT2 sample record."""
+    if not SAMPLE_AT2_PATH.is_file():
+        ensure_sample_at2(str(SAMPLE_AT2_PATH))
+    try:
+        content = SAMPLE_AT2_PATH.read_bytes()
+        parsed = parse_seismograph_bytes(content, SAMPLE_AT2_PATH.name)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to load sample .AT2 record: {exc}"
+        ) from exc
+
+    return _register_parsed_seismograph(parsed, "custom_kashmir_2005_at2")
 
 
 @app.post("/api/upload-ifc")
@@ -913,4 +1093,249 @@ def api_export_session_pdf(
         path=str(out_pdf),
         media_type="application/pdf",
         filename=f"SeismicGuard_BCP2021_Dossier_{session_id}.pdf",
+    )
+
+
+@app.post("/api/sessions/{session_id}/simulate-custom")
+async def api_session_simulate_custom(
+    session_id: str, req: CustomSimulateRequest
+) -> dict[str, Any]:
+    """Run a custom 3D manual retrofit edit in OpenSeesPy, persist it, and recompute Pareto."""
+    ctx = run_store.get_session_context(session_id)
+    if ctx is None:
+        raise HTTPException(
+            status_code=404, detail=f"Session '{session_id}' not found."
+        )
+
+    building = BuildingSpec(**ctx["building_spec"])
+    _validate_retrofit_grid_bounds(building, req.braces, req.dampers, req.jackets)
+
+    gm_id = ctx["ground_motion_id"]
+    site_class = ctx["site_class"]
+    aftershock = ctx["aftershock"]
+    if req.base_run_id:
+        base_override = run_store.get_run(req.base_run_id)
+        if base_override is not None and base_override.get("session_id") == session_id:
+            gm_id = base_override.get("ground_motion_id") or gm_id
+            override_sum = base_override.get("summary") or {}
+            if override_sum.get("site_class"):
+                site_class = str(override_sum["site_class"])
+            if "aftershock_enabled" in override_sum:
+                aftershock = bool(override_sum["aftershock_enabled"])
+
+    try:
+        gm = get_ground_motion(str(gm_id))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    plan = RetrofitPlan(
+        braces=req.braces,
+        dampers=req.dampers,
+        jackets=req.jackets,
+    )
+    res = await asyncio.to_thread(
+        run_simulation,
+        building,
+        gm,
+        retrofit_plan=plan,
+        bidirectional=True,
+        excitation_angle_deg=0.0,
+        site_class=site_class,
+        aftershock=aftershock,
+    )
+
+    iteration = int(ctx["next_iteration"])
+    label = (
+        req.label.strip()
+        if req.label and req.label.strip()
+        else f"Manual Edit #{iteration}"
+    )
+    base_summary = ctx["baseline_run"].get("summary") or {}
+    baseline_drift_pct = (
+        float(base_summary["max_drift_pct"])
+        if "max_drift_pct" in base_summary
+        else None
+    )
+    summary = _summarize_result(
+        res,
+        iteration=iteration,
+        label=label,
+        rationale="Interactive 3D bay-sandbox manual retrofit edit.",
+        baseline_drift_pct=baseline_drift_pct,
+    )
+
+    braces_dump = [b.model_dump() for b in req.braces]
+    dampers_dump = [d.model_dump() for d in req.dampers]
+    jackets_dump = [j.model_dump() for j in req.jackets]
+    run_id = run_store.save_run(
+        session_id=session_id,
+        iteration=iteration,
+        label=label,
+        building_spec=ctx["building_spec"],
+        ground_motion_id=gm.id,
+        braces=braces_dump,
+        dampers=dampers_dump,
+        jackets=jackets_dump,
+        source_ifc_path=ctx["source_ifc_path"],
+        boq=res.boq,
+        summary=summary,
+        telemetry=res.telemetry,
+    )
+
+    red_team_report: dict[str, Any] | None = None
+    if req.run_red_team:
+        constraints = ctx["constraints"]
+        target_drift_pct = float(constraints.get("target_drift_pct", 2.0))
+        baseline_shear = float(base_summary.get("peak_base_shear_kn", 0.0))
+        max_base_shear_ratio = constraints.get("max_base_shear_ratio")
+        red_team_report = await asyncio.to_thread(
+            _run_quick_red_team,
+            building,
+            plan,
+            target_drift_pct,
+            baseline_shear,
+            max_base_shear_ratio,
+            site_class=site_class,
+            aftershock=aftershock,
+        )
+        red_team_report["run_id"] = run_id
+        run_store.update_run_red_team(run_id, red_team_report)
+
+    pareto = compute_pareto_frontier(session_id)
+    saved_run = run_store.get_run(run_id)
+    return {
+        "session_id": session_id,
+        "run": saved_run,
+        "pareto": pareto,
+        "red_team_report": red_team_report,
+    }
+
+
+@app.post("/api/sessions/{session_id}/copilot")
+async def api_session_copilot(
+    session_id: str, req: CopilotRequest
+) -> dict[str, Any]:
+    """Run a conversational Structural Copilot turn for an existing session."""
+    if not run_store.list_session_runs(session_id):
+        raise HTTPException(
+            status_code=404, detail=f"Session '{session_id}' not found."
+        )
+    from agent.copilot import run_copilot_turn
+
+    try:
+        return await run_copilot_turn(session_id, req.message, req.active_run_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/portfolio/presets")
+def api_portfolio_presets() -> dict[str, Any]:
+    """Return municipal portfolio building presets and USD->PKR conversion rate."""
+    presets = {
+        k: {
+            **v,
+            "building_spec": (
+                v["building_spec"].model_dump()
+                if hasattr(v.get("building_spec"), "model_dump")
+                else v.get("building_spec")
+            ),
+        }
+        for k, v in MUNICIPAL_PORTFOLIO_PRESETS.items()
+    }
+    return {"presets": presets, "usd_to_pkr": USD_TO_PKR}
+
+
+@app.post("/api/portfolio/triage")
+async def api_portfolio_triage(req: PortfolioTriageRequest) -> dict[str, Any]:
+    """Run parallel OpenSeesPy evaluation + exact 0/1 Knapsack municipal grant triage."""
+    if req.budget_usd is not None:
+        resolved_budget_usd = float(req.budget_usd)
+    elif req.budget_pkr is not None:
+        resolved_budget_usd = round(float(req.budget_pkr) / USD_TO_PKR, 2)
+    else:
+        resolved_budget_usd = 15000.0
+
+    custom_building_spec: dict[str, Any] | None = None
+    custom_building_name: str | None = None
+    if req.include_active_session_id:
+        ctx = run_store.get_session_context(req.include_active_session_id)
+        if ctx is not None:
+            custom_building_spec = ctx["building_spec"]
+            custom_building_name = str(
+                custom_building_spec.get("name")
+                or custom_building_spec.get("id")
+                or "Active Custom Building"
+            )
+
+    try:
+        result = await asyncio.to_thread(
+            run_municipal_portfolio_triage,
+            budget_usd=resolved_budget_usd,
+            ground_motion_id=req.ground_motion_id,
+            objective=req.objective,
+            custom_building_spec=custom_building_spec,
+            custom_building_name=custom_building_name,
+            forbid_story1_braces=req.forbid_story1_braces,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    run_store.save_portfolio(result)
+    return result
+
+
+@app.get("/api/portfolio/{portfolio_id}")
+def api_portfolio_get(portfolio_id: str) -> dict[str, Any]:
+    """Return a persisted municipal portfolio triage result by portfolio_id."""
+    data = run_store.get_portfolio(portfolio_id)
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
+        )
+    return data
+
+
+@app.post("/api/portfolio/{portfolio_id}/reallocate")
+def api_portfolio_reallocate(
+    portfolio_id: str, req: PortfolioReallocateRequest
+) -> dict[str, Any]:
+    """Re-solve exact 0/1 Knapsack live on persisted buildings without re-running OpenSeesPy."""
+    data = run_store.get_portfolio(portfolio_id)
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
+        )
+
+    knapsack_out = solve_municipal_knapsack(
+        data.get("buildings", []),
+        req.budget_usd,
+        req.objective,
+    )
+    data["objective"] = req.objective
+    data["summary"] = knapsack_out["summary"]
+    data["buildings"] = knapsack_out["buildings"]
+    run_store.save_portfolio(data)
+    return data
+
+
+@app.get("/api/portfolio/{portfolio_id}/export-pdf")
+def api_portfolio_export_pdf(
+    portfolio_id: str,
+    currency: Literal["PKR", "USD"] = Query(default="PKR"),
+) -> FileResponse:
+    """Generate and download a stamped Municipal Seismic Triage PDF brief."""
+    data = run_store.get_portfolio(portfolio_id)
+    if data is None:
+        raise HTTPException(
+            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
+        )
+
+    out_pdf = EXPORTS_DIR / f"SeismicGuard_District_Triage_{portfolio_id}.pdf"
+    generate_portfolio_triage_pdf(data, str(out_pdf), currency=currency)
+    return FileResponse(
+        path=str(out_pdf),
+        media_type="application/pdf",
+        filename=f"SeismicGuard_District_Triage_{portfolio_id}.pdf",
     )

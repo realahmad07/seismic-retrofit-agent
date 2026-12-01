@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import threading
+from typing import Any, Literal
 
 import numpy as np
 
@@ -141,6 +142,66 @@ GROUND_MOTIONS: dict[str, GroundMotionSpec] = {
     "quetta_chaman_z4": quetta_chaman_z4,
 }
 
+_CUSTOM_GM_LOCK = threading.RLock()
+CUSTOM_GROUND_MOTIONS: dict[str, dict[str, Any]] = {}
+
+
+def register_custom_ground_motion(
+    gm_id: str,
+    name: str,
+    acc_g: np.ndarray,
+    dt: float,
+    pga_g: float,
+    duration_s: float,
+    dominant_freq_hz: float,
+    source_format: str,
+    filename: str,
+) -> GroundMotionSpec:
+    """Thread-safely register an uploaded real seismograph record."""
+    spec = GroundMotionSpec(
+        id=gm_id,
+        name=name,
+        pga_g=max(float(pga_g), 1e-4),
+        dt=float(dt),
+        duration_s=max(float(duration_s), 0.1),
+        dominant_freq_hz=max(float(dominant_freq_hz), 0.1),
+        seed=abs(hash(gm_id)) % 100000 + 1,
+    )
+    with _CUSTOM_GM_LOCK:
+        CUSTOM_GROUND_MOTIONS[gm_id] = {
+            "spec": spec,
+            "acc_g": np.asarray(acc_g, dtype=float).copy(),
+            "source_format": source_format,
+            "filename": filename,
+        }
+    return spec
+
+
+def get_ground_motion_spec(ground_motion_id: str) -> GroundMotionSpec:
+    """Return a built-in or custom GroundMotionSpec by ID."""
+    if ground_motion_id in GROUND_MOTIONS:
+        return GROUND_MOTIONS[ground_motion_id]
+    with _CUSTOM_GM_LOCK:
+        if ground_motion_id in CUSTOM_GROUND_MOTIONS:
+            return CUSTOM_GROUND_MOTIONS[ground_motion_id]["spec"]
+    available = sorted(GROUND_MOTIONS) + sorted(CUSTOM_GROUND_MOTIONS)
+    raise KeyError(
+        f"Unknown ground motion '{ground_motion_id}'. Available: {available}"
+    )
+
+
+def list_all_ground_motions() -> list[dict[str, Any]]:
+    """Return all built-in and registered custom ground motions as dicts for catalog APIs."""
+    items = [gm.model_dump() for gm in GROUND_MOTIONS.values()]
+    with _CUSTOM_GM_LOCK:
+        for entry in CUSTOM_GROUND_MOTIONS.values():
+            d = entry["spec"].model_dump()
+            d["custom"] = True
+            d["format"] = entry["source_format"]
+            d["filename"] = entry["filename"]
+            items.append(d)
+    return items
+
 
 def get_archetype(archetype_id: str) -> BuildingSpec:
     """Return a pre-built BuildingSpec archetype by ID."""
@@ -152,12 +213,22 @@ def get_archetype(archetype_id: str) -> BuildingSpec:
 
 
 def get_ground_motion(ground_motion_id: str) -> GroundMotionSpec:
-    """Return a pre-built GroundMotionSpec by ID."""
-    if ground_motion_id not in GROUND_MOTIONS:
-        raise KeyError(
-            f"Unknown ground motion '{ground_motion_id}'. Available: {sorted(GROUND_MOTIONS)}"
-        )
-    return GROUND_MOTIONS[ground_motion_id]
+    """Return a pre-built or custom GroundMotionSpec by ID."""
+    return get_ground_motion_spec(ground_motion_id)
+
+
+def _hilbert_phase_shift(signal: np.ndarray, shift_samples: int = 0) -> np.ndarray:
+    """Apply a deterministic 90-degree Hilbert phase shift and optional circular roll."""
+    n = len(signal)
+    if n < 4:
+        return signal.copy()
+    spec_fft = np.fft.rfft(signal)
+    shifted_fft = spec_fft * (-1j)
+    shifted_fft[0] = 0.0
+    out = np.fft.irfft(shifted_fft, n=n)
+    if shift_samples:
+        out = np.roll(out, shift_samples % n)
+    return out
 
 
 def generate_ground_motion(
@@ -171,6 +242,29 @@ def generate_ground_motion(
             f"Unknown site class '{site_class}'. Available: {sorted(SITE_CLASSES)}"
         )
     site = SITE_CLASSES[site_class]
+
+    with _CUSTOM_GM_LOCK:
+        custom_entry = CUSTOM_GROUND_MOTIONS.get(spec.id)
+
+    if custom_entry is not None:
+        base_spec: GroundMotionSpec = custom_entry["spec"]
+        acc_g = custom_entry["acc_g"].copy()
+        n_target = max(2, int(round(spec.duration_s / spec.dt)))
+        if n_target < len(acc_g):
+            acc_g = acc_g[:n_target]
+        if seed_offset != 0 or spec.seed != base_spec.seed:
+            roll = (abs(seed_offset) + abs(spec.seed - base_spec.seed)) % max(1, len(acc_g) // 5)
+            acc_g = _hilbert_phase_shift(acc_g, shift_samples=roll)
+            # Re-normalize peak to match base_spec.pga_g before PGA scaling
+            pk = float(np.max(np.abs(acc_g)))
+            if pk > 1e-8:
+                acc_g = acc_g * (base_spec.pga_g / pk)
+        if abs(spec.pga_g - base_spec.pga_g) > 1e-6 and base_spec.pga_g > 1e-6:
+            acc_g = acc_g * (spec.pga_g / base_spec.pga_g)
+        if site_class != "D":
+            acc_g = acc_g * float(site["amp_scale"])
+        times = np.arange(len(acc_g), dtype=float) * spec.dt
+        return times, acc_g * 9.81
     rng = np.random.default_rng(spec.seed + seed_offset)
     n_steps = max(2, int(round(spec.duration_s / spec.dt)))
     times = np.arange(n_steps, dtype=float) * spec.dt

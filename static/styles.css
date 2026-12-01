@@ -882,3 +882,582 @@ html, body {
 .shake-toggle[aria-pressed="true"] { border-color: var(--cobalt); color: var(--ink); }
 .shake-toggle[aria-pressed="true"] .shake-switch { background: var(--cobalt); }
 .shake-toggle[aria-pressed="true"] .shake-knob { transform: translateX(12px); }
+
+/* Step 10A: Stress Heatmap Toggle, Modal Selector Strip, FEA Legend & Seismograph Upload */
+.viewport-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.heatmap-toggle {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: "Inter", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.heatmap-toggle:hover {
+  background: #F1F4F8;
+  color: var(--ink);
+}
+
+.heatmap-toggle.active {
+  border-color: #DC2626;
+  background: #FEF2F2;
+  color: #B91C1C;
+}
+
+.modal-selector-strip {
+  position: fixed;
+  top: 108px;
+  left: 332px;
+  z-index: 21;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+.mode-btn {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: "JetBrains Mono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mode-btn:hover {
+  background: #F1F4F8;
+  color: var(--ink);
+}
+
+.mode-btn.active {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #FFFFFF;
+}
+
+.fea-stress-legend {
+  position: fixed;
+  right: 376px;
+  bottom: 98px;
+  z-index: 21;
+  width: 214px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fea-legend-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+}
+
+.fea-legend-bar {
+  height: 7px;
+  border-radius: 2px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: linear-gradient(90deg, #A3ABB5 0%, #2563EB 45%, #D97706 78%, #DC2626 100%);
+}
+
+.fea-legend-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-secondary);
+  font-size: 9.5px;
+}
+
+.gm-upload-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.gm-upload-row .btn {
+  padding: 6px 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+}
+
+.gm-custom-badge {
+  margin-top: 6px;
+  display: inline-block;
+  border-radius: 4px;
+}
+
+/* Step 10B: Interactive 3D Bay Sandbox & Conversational Copilot Dock */
+#btn-bay-editor.active {
+  border-color: var(--cobalt);
+  background: #EFF6FF;
+  color: var(--cobalt);
+}
+
+.bay-hover-tooltip {
+  position: fixed;
+  z-index: 30;
+  pointer-events: none;
+  padding: 4px 8px;
+  border-radius: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.bay-sandbox-bar {
+  position: fixed;
+  top: 112px;
+  left: 324px;
+  z-index: 22;
+  max-width: calc(100vw - 696px);
+  padding: 8px 10px;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bay-sandbox-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bay-tool-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bay-tool-btn {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: "Inter", sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.bay-tool-btn:hover {
+  background: #F1F4F8;
+  color: var(--ink);
+}
+
+.bay-tool-btn.active {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #FFFFFF;
+}
+
+.bay-check-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bay-check-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bay-check-lbl input[type="checkbox"] {
+  accent-color: var(--cobalt);
+  cursor: pointer;
+}
+
+.bay-sandbox-footer {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+#bay-draft-readout {
+  color: var(--ink-secondary);
+}
+
+.bay-action-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bay-reset-btn,
+.bay-rerun-btn {
+  padding: 5px 10px;
+  font-size: 11px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.copilot-dock {
+  padding: 10px 13px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-recessed);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.copilot-header {
+  margin-bottom: 0;
+}
+
+.copilot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.copilot-chip {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: "Inter", sans-serif;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.copilot-chip:hover {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+  background: #EFF6FF;
+}
+
+.copilot-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.copilot-input-row .hud-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+
+#btn-copilot-ask {
+  width: auto;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  border-radius: 4px;
+}
+
+/* Step 10C: Header Workspace Switcher, Currency Toggle & Municipal District Triage */
+.header-seg {
+  width: auto !important;
+  margin-left: 6px;
+}
+
+.header-curr-seg {
+  width: auto !important;
+}
+
+.header-seg .seg-btn,
+.header-curr-seg .seg-btn {
+  padding: 4px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1400px) {
+  .brand-sub {
+    display: none;
+  }
+}
+
+.district-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 24;
+  background: var(--bg);
+  padding: 72px 16px 16px;
+  overflow-y: auto;
+}
+
+.district-shell {
+  max-width: 1380px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.district-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.district-subtitle {
+  font-size: 11.5px;
+}
+
+.district-header-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.district-controls {
+  padding: 12px 14px;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.district-controls-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1.2fr auto;
+  gap: 12px;
+  align-items: end;
+}
+
+.district-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.district-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.district-budget-lbl {
+  font-weight: 700;
+  color: var(--cobalt);
+}
+
+.district-budget-inputs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.district-slider {
+  flex: 1;
+  min-width: 120px;
+}
+
+.district-budget-num {
+  width: 92px;
+  flex-shrink: 0;
+  padding: 5px 7px;
+  border-radius: 4px;
+}
+
+.district-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.district-run-btn,
+.district-pdf-btn {
+  width: auto;
+  white-space: nowrap;
+  padding: 7px 13px;
+  border-radius: 4px;
+}
+
+.district-controls-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.district-controls-footer input[type="checkbox"] {
+  accent-color: var(--cobalt);
+}
+
+.district-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+}
+
+.district-kpi-card {
+  padding: 10px 12px;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.district-kpi-v {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.district-exec-rec {
+  padding: 10px 14px;
+  border-radius: 4px;
+  border-left: 3px solid var(--cobalt);
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.district-table-wrap {
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.district-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--surface-recessed);
+  border-bottom: 1px solid var(--border);
+}
+
+.district-table-scroll {
+  overflow-x: auto;
+}
+
+.district-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+  font-size: 11.5px;
+}
+
+.district-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-label);
+  background: var(--surface-recessed);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.district-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  color: var(--ink);
+}
+
+.district-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.district-table tbody tr:hover {
+  background: #F8FAFC;
+}
+
+.district-empty-cell {
+  text-align: center;
+  padding: 24px 12px !important;
+  color: var(--ink-secondary);
+}
+
+.district-risk-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 120px;
+}
+
+.district-risk-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.district-risk-track {
+  flex: 1;
+  height: 6px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.district-risk-fill-before {
+  height: 100%;
+  background: var(--vermilion-text);
+}
+
+.district-risk-fill-after {
+  height: 100%;
+  background: var(--emerald-text);
+}
+
+.district-load-btn {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  width: auto;
+  white-space: nowrap;
+}
+
+@media (max-width: 1100px) {
+  .district-controls-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .district-kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}

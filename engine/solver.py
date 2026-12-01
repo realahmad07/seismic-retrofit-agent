@@ -362,24 +362,108 @@ def _analyze_step_with_recovery(dt: float) -> tuple[bool, int]:
     return recovered, (1 if recovered else 0)
 
 
-def _solve_eigen_frequencies() -> tuple[float, float, float]:
-    """Compute modes 1 and 2 via default ops.eigen(2), falling back to -fullGenLapack only if needed."""
+def _solve_eigen_frequencies(n_modes: int = 2) -> tuple[float, float, float, list[float]]:
+    """Compute eigenvalues via ops.eigen(n_modes), falling back to -fullGenLapack only if needed."""
     lambdas: list[float] | None = None
     try:
-        vals = ops.eigen(2)
-        if vals and len(vals) >= 2 and all(v > 0.0 for v in vals[:2]):
-            lambdas = list(vals[:2])
+        vals = ops.eigen(n_modes)
+        if vals and len(vals) >= n_modes and all(v > 0.0 for v in vals[:n_modes]):
+            lambdas = list(vals[:n_modes])
     except Exception:
         lambdas = None
 
     if lambdas is None:
-        vals = ops.eigen("-fullGenLapack", 2)
-        lambdas = list(vals[:2])
+        vals = ops.eigen("-fullGenLapack", n_modes)
+        lambdas = list(vals[:n_modes])
 
     omega1 = math.sqrt(max(lambdas[0], 1e-8))
-    omega2 = math.sqrt(max(lambdas[1], omega1 * 1.01))
+    omega2 = math.sqrt(max(lambdas[1], omega1 * 1.01)) if len(lambdas) > 1 else omega1 * 1.25
     t1_sec = 2.0 * math.pi / omega1
-    return t1_sec, omega1, omega2
+    return t1_sec, omega1, omega2, lambdas
+
+
+def _extract_3d_eigenmodes(
+    lambdas: list[float],
+    all_node_tags: list[int],
+    story_nodes: dict[int, list[int]],
+    floor_mass_per_node_t: float,
+) -> tuple[list[float], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract normalized 3D mode shapes and effective modal mass participation for Modes 1..3."""
+    mass_by_node: dict[int, float] = {}
+    total_mass = 0.0
+    for s, tags in story_nodes.items():
+        m = 0.0 if s == 0 else float(floor_mass_per_node_t)
+        for nt in tags:
+            mass_by_node[nt] = m
+            total_mass += m
+    total_mass = max(total_mass, 1e-6)
+
+    modal_periods_s: list[float] = []
+    modal_summary: list[dict[str, Any]] = []
+    telemetry_modes: list[dict[str, Any]] = []
+
+    for mode_idx, lam in enumerate(lambdas[:3], start=1):
+        omega = math.sqrt(max(float(lam), 1e-8))
+        period_s = round(2.0 * math.pi / omega, 4)
+        freq_hz = round(1.0 / max(period_s, 1e-6), 3)
+        modal_periods_s.append(period_s)
+
+        raw_vec: dict[int, tuple[float, float, float]] = {}
+        lx = 0.0
+        ly = 0.0
+        m_star = 0.0
+        max_lat = 0.0
+
+        for nt in all_node_tags:
+            vx = float(ops.nodeEigenvector(nt, mode_idx, 1))
+            vy = float(ops.nodeEigenvector(nt, mode_idx, 2))
+            vz = float(ops.nodeEigenvector(nt, mode_idx, 3))
+            raw_vec[nt] = (vx, vy, vz)
+            m = mass_by_node.get(nt, 0.0)
+            if m > 0.0:
+                lx += m * vx
+                ly += m * vy
+                m_star += m * (vx * vx + vy * vy)
+            max_lat = max(max_lat, abs(vx), abs(vy))
+
+        if m_star > 1e-12:
+            m_eff_x = (lx * lx) / m_star
+            m_eff_y = (ly * ly) / m_star
+            mass_x_pct = round(min(100.0, 100.0 * m_eff_x / total_mass), 1)
+            mass_y_pct = round(min(100.0, 100.0 * m_eff_y / total_mass), 1)
+        else:
+            mass_x_pct = 0.0
+            mass_y_pct = 0.0
+
+        if mass_x_pct >= mass_y_pct * 1.5 and mass_x_pct >= 20.0:
+            mode_type = "X-Sway"
+        elif mass_y_pct >= mass_x_pct * 1.5 and mass_y_pct >= 20.0:
+            mode_type = "Y-Sway"
+        else:
+            mode_type = "Torsional / Coupled"
+
+        norm = max_lat if max_lat > 1e-12 else 1.0
+        shapes = {
+            f"n{nt}": [
+                round(vx / norm, 4),
+                round(vy / norm, 4),
+                round(vz / norm, 4),
+            ]
+            for nt, (vx, vy, vz) in raw_vec.items()
+        }
+
+        summary_item = {
+            "mode": mode_idx,
+            "period_s": period_s,
+            "freq_hz": freq_hz,
+            "mass_x_pct": mass_x_pct,
+            "mass_y_pct": mass_y_pct,
+            "mode_type": mode_type,
+        }
+        modal_summary.append(summary_item)
+        telemetry_modes.append({**summary_item, "shapes": shapes})
+
+    return modal_periods_s, modal_summary, telemetry_modes
 
 
 def run_simulation(
@@ -810,8 +894,21 @@ def run_simulation(
         raise RuntimeError("Static gravity step failed to converge")
     ops.loadConst("-time", 0.0)
 
-    # Eigenvalue analysis (modes 1 & 2) for T1 and 5% Rayleigh damping
-    t1_sec, omega1, omega2 = _solve_eigen_frequencies()
+    # Eigenvalue analysis (modes 1..3 when recording telemetry, else 1..2 for Rayleigh damping)
+    all_node_tags = [int(n["id"][1:]) for n in static_nodes]
+    n_eig = 3 if record_telemetry else 2
+    t1_sec, omega1, omega2, lambdas = _solve_eigen_frequencies(n_modes=n_eig)
+    if record_telemetry:
+        modal_periods_s, modal_summary, telemetry_modes = _extract_3d_eigenmodes(
+            lambdas=lambdas,
+            all_node_tags=all_node_tags,
+            story_nodes=story_nodes,
+            floor_mass_per_node_t=building.floor_mass_per_node_t,
+        )
+    else:
+        modal_periods_s = [round(t1_sec, 4)]
+        modal_summary = []
+        telemetry_modes = []
     zeta = 0.05
     alpha_m = zeta * (2.0 * omega1 * omega2) / (omega1 + omega2)
     beta_k = zeta * 2.0 / (omega1 + omega2)
@@ -907,8 +1004,10 @@ def run_simulation(
     residual_drift_pct = 0.0
     aftershock_max_drift_pct = 0.0
 
-    all_node_tags = [int(n["id"][1:]) for n in static_nodes]
     base_node_tags = story_nodes[0]
+    node_coords = {n["id"]: (n["x"], n["y"], n["z"]) for n in static_nodes}
+    prev_damper_dl: dict[int, float] = {}
+    prev_frame_t = 0.0
     roof_master_tag = node_lookup[(center_ix, center_iy, n_stories)]
     corner_grid = sorted({(0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1)})
     stride = max(1, round((1.0 / 15.0) / dt))
@@ -925,6 +1024,7 @@ def run_simulation(
                 "phase": "mainshock",
                 "disp": {f"n{n_tag}": [0.0, 0.0, 0.0] for n_tag in all_node_tags},
                 "max_story_drift_pct": 0.0,
+                "stress": [0.0] * len(members),
             }
         )
         hysteresis.append(
@@ -963,6 +1063,7 @@ def run_simulation(
             for ix, iy in corner_grid
         }
         step_max_drift_pct = 0.0
+        step_story_drift_pct: dict[int, float] = {}
         for s in range(1, n_stories + 1):
             h_s = building.story_heights[s - 1]
             dx_vals: list[float] = []
@@ -990,6 +1091,7 @@ def run_simulation(
             drift_x = (max_dx / h_s) * 100.0
             drift_y = (max_dy / h_s) * 100.0
             drift_s = max(drift_x, drift_y)
+            step_story_drift_pct[s] = drift_s
             if drift_x > story_drifts_x_pct[s]:
                 story_drifts_x_pct[s] = drift_x
             if drift_y > story_drifts_y_pct[s]:
@@ -1041,12 +1143,69 @@ def run_simulation(
                     f"n{n_tag}": [round(float(v), 5) for v in ops.nodeDisp(n_tag)[:3]]
                     for n_tag in all_node_tags
                 }
+                dt_frame = max(t_cur - prev_frame_t, dt)
+                frame_stress: list[float] = []
+                for rec_m in members:
+                    if rec_m.kind == "column":
+                        h_s = building.story_heights[rec_m.story - 1]
+                        di = disp_map[rec_m.i_id]
+                        dj = disp_map[rec_m.j_id]
+                        inst_drift = (math.hypot(dj[0] - di[0], dj[1] - di[1]) / h_s) * 100.0
+                        yd_pct = 0.95
+                        if rec_m.story == 1 and not rec_m.jacketed:
+                            yd_pct *= max(0.55, building.soft_story_factor)
+                        if rec_m.jacketed:
+                            yd_pct *= 1.35
+                        dcr_inst = inst_drift / yd_pct
+                        if phase == "settle":
+                            dcr = 0.80 * dcr_inst + 0.20 * min(1.5, rec_m.max_demand_ratio)
+                        else:
+                            dcr = max(
+                                dcr_inst,
+                                min(1.5, 0.35 * rec_m.max_demand_ratio + 0.65 * dcr_inst),
+                            )
+                    elif rec_m.kind == "beam":
+                        d_story = step_story_drift_pct.get(rec_m.story, step_max_drift_pct)
+                        dcr = d_story / 1.45
+                        if rec_m.max_demand_ratio >= 1.0 and phase != "settle":
+                            dcr = max(
+                                dcr,
+                                min(1.5, 0.25 * rec_m.max_demand_ratio + 0.75 * dcr),
+                            )
+                    elif rec_m.kind == "brace":
+                        ci = node_coords[rec_m.i_id]
+                        cj = node_coords[rec_m.j_id]
+                        di = disp_map[rec_m.i_id]
+                        dj = disp_map[rec_m.j_id]
+                        l_cur = math.dist(
+                            (ci[0] + di[0], ci[1] + di[1], ci[2] + di[2]),
+                            (cj[0] + dj[0], cj[1] + dj[1], cj[2] + dj[2]),
+                        )
+                        strain = abs(l_cur - rec_m.length_m) / max(rec_m.length_m, 1e-6)
+                        dcr = strain / 0.001725
+                    else:  # damper
+                        ci = node_coords[rec_m.i_id]
+                        cj = node_coords[rec_m.j_id]
+                        di = disp_map[rec_m.i_id]
+                        dj = disp_map[rec_m.j_id]
+                        l_cur = math.dist(
+                            (ci[0] + di[0], ci[1] + di[1], ci[2] + di[2]),
+                            (cj[0] + dj[0], cj[1] + dj[1], cj[2] + dj[2]),
+                        )
+                        dl = l_cur - rec_m.length_m
+                        vel = abs(dl - prev_damper_dl.get(rec_m.ele_tag, 0.0)) / dt_frame
+                        prev_damper_dl[rec_m.ele_tag] = dl
+                        dcr = vel / 0.25
+                    frame_stress.append(round(min(1.5, max(0.0, dcr)), 2))
+                prev_frame_t = t_cur
+
                 frames.append(
                     {
                         "t": t_cur,
                         "phase": phase,
                         "disp": disp_map,
                         "max_story_drift_pct": round(step_max_drift_pct, 4),
+                        "stress": frame_stress,
                     }
                 )
 
@@ -1169,10 +1328,13 @@ def run_simulation(
         aftershock_max_drift_pct=round(aftershock_max_drift_pct, 4),
         sa_at_T1_g=sa_at_T1_g,
         response_spectrum=response_spectrum,
+        modal_periods_s=modal_periods_s,
+        modal_summary=modal_summary,
         telemetry={
             "nodes": static_nodes,
             "members": static_members,
             "frames": frames,
             "hysteresis": hysteresis,
+            "modes": telemetry_modes,
         },
     )

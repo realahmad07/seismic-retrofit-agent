@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from reportlab.graphics.charts.barcharts import VerticalBarChart
+from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
 from reportlab.graphics.charts.lineplots import LinePlot
 from reportlab.graphics.shapes import Drawing, Line, Rect, String
 from reportlab.lib import colors
@@ -1213,6 +1213,595 @@ def generate_engineering_dossier_pdf(
         story.append(_build_economic_roi_table(fragility_data))
         story.append(Spacer(1, 6))
         story.append(_build_fragility_verdict_callout(fragility_data))
+
+    doc.build(story)
+    return str(out_file)
+
+
+def _format_pkr(pkr_amount: float) -> str:
+    """Format PKR amount cleanly as Rs. X.XXM."""
+    return f"Rs. {float(pkr_amount) / 1_000_000.0:.2f}M"
+
+
+def _format_usd(usd_amount: float) -> str:
+    """Format USD amount cleanly as $XX,XXX."""
+    return f"${float(usd_amount):,.0f}"
+
+
+def _format_dual_currency(
+    usd_amount: float,
+    pkr_amount: float | None,
+    usd_to_pkr: float,
+    primary_currency: str,
+) -> tuple[str, str]:
+    """Return (primary_formatted, secondary_formatted) according to selected currency."""
+    pkr_val = (
+        float(pkr_amount)
+        if pkr_amount is not None
+        else float(usd_amount) * usd_to_pkr
+    )
+    usd_str = _format_usd(usd_amount)
+    pkr_str = _format_pkr(pkr_val)
+    if primary_currency == "USD":
+        return usd_str, pkr_str
+    return pkr_str, usd_str
+
+
+def _build_portfolio_collapse_risk_chart(buildings: list[dict[str, Any]]) -> Drawing:
+    """Create a vector HorizontalBarChart comparing Baseline vs. Post-Triage Collapse Risk (%) per building."""
+    ordered = sorted(
+        buildings,
+        key=lambda b: int(b.get("rank", 999) or 999),
+    )
+    # Reverse so Rank 1 appears at the top of the horizontal bar chart
+    display_list = list(reversed(ordered)) if ordered else []
+
+    width = 518
+    height = max(165, 58 + len(display_list) * 26)
+    d = Drawing(width, height)
+    d.add(
+        Rect(
+            0,
+            0,
+            width,
+            height,
+            fillColor=SURFACE_LIGHT,
+            strokeColor=BORDER_GREY,
+            strokeWidth=0.75,
+        )
+    )
+    d.add(
+        String(
+            12,
+            height - 15,
+            "BASELINE vs. POST-TRIAGE COLLAPSE RISK (%) BY BUILDING",
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            fillColor=SLATE_INK,
+        )
+    )
+
+    if not display_list:
+        d.add(
+            String(
+                12,
+                height / 2,
+                "No buildings available for collapse risk comparison.",
+                fontName="Helvetica",
+                fontSize=8,
+                fillColor=SLATE_MUTED,
+            )
+        )
+        return d
+
+    labels: list[str] = []
+    base_vals: list[float] = []
+    post_vals: list[float] = []
+    for b in display_list:
+        name = str(b.get("name") or b.get("building_id") or "Building")
+        short_name = name[:26] + ("..." if len(name) > 26 else "")
+        decision = str(b.get("decision", "DEFER")).upper()
+        tag = "[F]" if decision == "FUND" else "[D]"
+        labels.append(f"{tag} {short_name}")
+
+        b_prob = float(b.get("baseline_collapse_prob_pct", 0.0) or 0.0)
+        r_prob = float(b.get("retrofit_collapse_prob_pct", b_prob) or 0.0)
+        post_prob = r_prob if decision == "FUND" else b_prob
+        base_vals.append(round(b_prob, 1))
+        post_vals.append(round(post_prob, 1))
+
+    x_max = max(20.0, min(100.0, max(base_vals + post_vals + [10.0]) * 1.15))
+    x_max = float(min(100, int((x_max + 9) // 10 * 10)))
+
+    bc = HorizontalBarChart()
+    bc.x = 152
+    bc.y = 22
+    bc.width = width - 172
+    bc.height = height - 48
+    bc.data = [base_vals, post_vals]
+    bc.categoryAxis.categoryNames = labels
+    bc.categoryAxis.labels.fontName = "Helvetica"
+    bc.categoryAxis.labels.fontSize = 7.5
+    bc.valueAxis.valueMin = 0
+    bc.valueAxis.valueMax = x_max
+    bc.valueAxis.valueStep = max(10.0, round(x_max / 5.0, 0))
+    bc.valueAxis.labels.fontName = "Helvetica"
+    bc.valueAxis.labels.fontSize = 7.5
+    bc.groupSpacing = 8
+    bc.barSpacing = 2
+
+    bc.bars[0].fillColor = VERMILION_TEXT
+    bc.bars[0].strokeColor = VERMILION_TEXT
+    bc.bars[1].fillColor = EMERALD_TEXT
+    bc.bars[1].strokeColor = EMERALD_TEXT
+    d.add(bc)
+
+    # Legend
+    d.add(
+        Rect(
+            width - 210,
+            height - 16,
+            8,
+            8,
+            fillColor=VERMILION_TEXT,
+            strokeColor=None,
+        )
+    )
+    d.add(
+        String(
+            width - 199,
+            height - 15,
+            "Baseline Risk (%)",
+            fontName="Helvetica",
+            fontSize=7.5,
+            fillColor=SLATE_MUTED,
+        )
+    )
+    d.add(
+        Rect(
+            width - 115,
+            height - 16,
+            8,
+            8,
+            fillColor=EMERALD_TEXT,
+            strokeColor=None,
+        )
+    )
+    d.add(
+        String(
+            width - 104,
+            height - 15,
+            "Post-Triage Risk (%)",
+            fontName="Helvetica",
+            fontSize=7.5,
+            fillColor=SLATE_MUTED,
+        )
+    )
+    return d
+
+
+def generate_portfolio_triage_pdf(
+    portfolio_data: dict[str, Any],
+    output_path: str,
+    currency: str = "PKR",
+) -> str:
+    """Generate a stamped Municipal Seismic Triage & Grant Allocation Brief PDF using pure ReportLab."""
+    out_file = Path(output_path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+
+    curr = (currency or "PKR").strip().upper()
+    if curr not in ("PKR", "USD"):
+        curr = "PKR"
+
+    usd_to_pkr = float(portfolio_data.get("usd_to_pkr", 276.4) or 276.4)
+    summary = portfolio_data.get("summary") or {}
+    buildings = list(portfolio_data.get("buildings") or [])
+    ordered_buildings = sorted(
+        buildings,
+        key=lambda b: int(b.get("rank", 999) or 999),
+    )
+
+    doc = SimpleDocTemplate(
+        str(out_file),
+        pagesize=LETTER,
+        leftMargin=0.65 * inch,
+        rightMargin=0.65 * inch,
+        topMargin=0.55 * inch,
+        bottomMargin=0.55 * inch,
+        title="SeismicGuard Municipal Seismic Triage & Grant Allocation Brief (BCP-2021)",
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "SGPortfolioTitle",
+        parent=styles["Heading1"],
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        textColor=colors.white,
+        leading=14,
+    )
+    sub_style = ParagraphStyle(
+        "SGPortfolioSub",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=8.0,
+        textColor=colors.HexColor("#CBD5E1"),
+    )
+    section_hdr = ParagraphStyle(
+        "SGPortfolioSection",
+        parent=styles["Heading2"],
+        fontName="Helvetica-Bold",
+        fontSize=9.5,
+        textColor=SLATE_INK,
+        spaceBefore=7,
+        spaceAfter=3,
+    )
+    cell_style = ParagraphStyle(
+        "SGPortfolioCell",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=7.5,
+        textColor=SLATE_INK,
+        leading=9.5,
+    )
+    cell_center_style = ParagraphStyle(
+        "SGPortfolioCellCenter",
+        parent=cell_style,
+        alignment=1,
+    )
+
+    funded_count = int(
+        summary.get(
+            "funded_count",
+            sum(1 for b in ordered_buildings if str(b.get("decision", "")).upper() == "FUND"),
+        )
+    )
+    total_buildings = int(summary.get("total_buildings", len(ordered_buildings)))
+    stamp_text = f"{funded_count} / {total_buildings} BUILDINGS FUNDED"
+    stamp_fg = EMERALD_TEXT if funded_count > 0 else SLATE_MUTED
+    stamp_bg = EMERALD_BG if funded_count > 0 else SURFACE_LIGHT
+
+    story: list[Any] = []
+
+    # 1. Stamped Header
+    banner = Table(
+        [
+            [
+                Paragraph(
+                    "SEISMICGUARD · MUNICIPAL SEISMIC TRIAGE &amp; GRANT ALLOCATION BRIEF (BCP-2021)",
+                    title_style,
+                ),
+                Paragraph(
+                    f"<b>{stamp_text}</b>",
+                    ParagraphStyle(
+                        "PortfolioStamp",
+                        parent=styles["Normal"],
+                        fontName="Helvetica-Bold",
+                        fontSize=8.0,
+                        textColor=stamp_fg,
+                        alignment=1,
+                    ),
+                ),
+            ],
+            [
+                Paragraph(
+                    f"Portfolio: {portfolio_data.get('portfolio_id', '—')}  |  "
+                    f"Ground Motion: {portfolio_data.get('ground_motion_id', '—')}  |  "
+                    f"Objective: {portfolio_data.get('objective', 'lives_and_value')}  |  "
+                    f"Currency: {curr} (1 USD = Rs. {usd_to_pkr:.1f})  |  "
+                    f"Runtime: {float(portfolio_data.get('runtime_sec', 0.0) or 0.0):.2f}s",
+                    sub_style,
+                ),
+                "",
+            ],
+        ],
+        colWidths=[5.15 * inch, 2.05 * inch],
+    )
+    banner.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), SLATE_DARK),
+                ("BACKGROUND", (1, 0), (1, 0), stamp_bg),
+                ("SPAN", (0, 1), (1, 1)),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    story.append(banner)
+    story.append(Spacer(1, 6))
+
+    # 2. Executive District Impact KPI Table
+    story.append(
+        Paragraph("1. EXECUTIVE DISTRICT IMPACT &amp; GRANT ALLOCATION KPIs", section_hdr)
+    )
+
+    budget_usd = float(summary.get("budget_usd", 0.0) or 0.0)
+    budget_pkr = summary.get("budget_pkr")
+    alloc_usd = float(summary.get("allocated_usd", 0.0) or 0.0)
+    alloc_pkr = summary.get("allocated_pkr")
+    util_pct = float(summary.get("budget_utilization_pct", 0.0) or 0.0)
+
+    risk_before = float(summary.get("district_collapse_risk_before_pct", 0.0) or 0.0)
+    risk_after = float(summary.get("district_collapse_risk_after_pct", 0.0) or 0.0)
+    risk_drop = float(
+        summary.get("district_risk_reduction_pct", max(0.0, risk_before - risk_after)) or 0.0
+    )
+
+    total_lives = float(summary.get("total_lives_protected", 0.0) or 0.0)
+    loss_avoided_usd = float(summary.get("total_loss_avoided_usd", 0.0) or 0.0)
+    loss_avoided_pkr = summary.get("total_loss_avoided_pkr")
+    roi_mult = float(summary.get("portfolio_roi_multiple", 0.0) or 0.0)
+
+    budget_pri, budget_sec = _format_dual_currency(
+        budget_usd, budget_pkr, usd_to_pkr, curr
+    )
+    alloc_pri, alloc_sec = _format_dual_currency(
+        alloc_usd, alloc_pkr, usd_to_pkr, curr
+    )
+    loss_pri, loss_sec = _format_dual_currency(
+        loss_avoided_usd, loss_avoided_pkr, usd_to_pkr, curr
+    )
+    other_curr = "USD" if curr == "PKR" else "PKR"
+
+    kpi_rows = [
+        [
+            "District Impact Metric",
+            f"Primary ({curr})",
+            f"Equivalent ({other_curr}) / Engineering Context",
+        ],
+        [
+            "Grant Budget",
+            budget_pri,
+            f"{budget_sec}  ·  Municipal Retrofit Cap",
+        ],
+        [
+            "Allocated",
+            alloc_pri,
+            f"{alloc_sec}  ·  {util_pct:.1f}% utilized ({funded_count}/{total_buildings} funded)",
+        ],
+        [
+            "District Collapse Risk Before -> After",
+            f"{risk_before:.1f}% -> {risk_after:.1f}%",
+            f"Delta -{risk_drop:.1f}% district-wide collapse risk reduction",
+        ],
+        [
+            "Estimated Lives Protected",
+            f"{total_lives:.1f} lives",
+            "Occupant life-safety protection (FEMA P-58)",
+        ],
+        [
+            "Economic Loss Avoided",
+            loss_pri,
+            f"{loss_sec}  ·  Direct catastrophic asset loss avoided",
+        ],
+        [
+            "Portfolio ROI Multiple",
+            f"{roi_mult:.2f}x ROI",
+            "Economic loss avoided / allocated municipal grant",
+        ],
+    ]
+    kpi_tbl = Table(
+        kpi_rows,
+        colWidths=[2.45 * inch, 1.75 * inch, 3.00 * inch],
+    )
+    kpi_tbl.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 1), (1, -1), "Helvetica-Bold"),
+                ("FONTNAME", (2, 1), (2, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_DARK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("TEXTCOLOR", (0, 1), (-1, -1), SLATE_INK),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SURFACE_LIGHT]),
+                ("BACKGROUND", (0, -1), (-1, -1), EMERALD_BG),
+                ("TEXTCOLOR", (1, -1), (1, -1), EMERALD_TEXT),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GREY),
+                ("PADDING", (0, 0), (-1, -1), 4.0),
+            ]
+        )
+    )
+    story.append(kpi_tbl)
+
+    exec_rec = str(summary.get("executive_recommendation") or "").strip()
+    if exec_rec:
+        story.append(Spacer(1, 5))
+        rec_p = Paragraph(
+            f"<b>MUNICIPAL ALLOCATION BRIEF:</b> {exec_rec}",
+            ParagraphStyle(
+                "PortfolioExecRec",
+                fontName="Helvetica",
+                fontSize=7.8,
+                textColor=EMERALD_TEXT,
+                leading=10.5,
+            ),
+        )
+        rec_tbl = Table([[rec_p]], colWidths=[7.2 * inch])
+        rec_tbl.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), EMERALD_BG),
+                    ("BOX", (0, 0), (-1, -1), 0.75, EMERALD_TEXT),
+                    ("PADDING", (0, 0), (-1, -1), 5.5),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ]
+            )
+        )
+        story.append(rec_tbl)
+
+    story.append(Spacer(1, 6))
+
+    # 3. Ranked Building Triage Matrix
+    story.append(Paragraph("2. RANKED BUILDING TRIAGE MATRIX", section_hdr))
+
+    matrix_rows: list[list[Any]] = [
+        [
+            "Rank",
+            "Building",
+            "Occupants",
+            "Drift Before -> After",
+            "Collapse Risk Drop",
+            f"Cost ({curr})",
+            "Lives Protected",
+            "Decision",
+        ]
+    ]
+    decision_styles: list[tuple[Any, ...]] = []
+
+    for idx, b in enumerate(ordered_buildings, start=1):
+        rank_val = b.get("rank", idx)
+        name = str(b.get("name") or b.get("building_id") or "Building")
+        category = str(b.get("category") or "Structure")
+        site_cls = str(b.get("site_class") or "D")
+        occupants = int(b.get("occupants", 0) or 0)
+        b_drift = float(b.get("baseline_drift_pct", 0.0) or 0.0)
+        r_drift = float(b.get("retrofit_drift_pct", 0.0) or 0.0)
+        b_col = float(b.get("baseline_collapse_prob_pct", 0.0) or 0.0)
+        r_col = float(b.get("retrofit_collapse_prob_pct", 0.0) or 0.0)
+        col_drop = max(0.0, b_col - r_col)
+        cost_usd = float(b.get("retrofit_cost_usd", 0.0) or 0.0)
+        cost_pkr = b.get("retrofit_cost_pkr")
+        cost_pri, cost_sec = _format_dual_currency(
+            cost_usd, cost_pkr, usd_to_pkr, curr
+        )
+        lives = float(b.get("lives_protected", 0.0) or 0.0)
+        decision = str(b.get("decision", "DEFER")).upper()
+        if decision not in ("FUND", "DEFER"):
+            decision = "DEFER"
+
+        bldg_p = Paragraph(
+            f"<b>{name}</b><br/><font size='6.5' color='#4B5563'>{category} · Site {site_cls}</font>",
+            cell_style,
+        )
+        drop_p = Paragraph(
+            f"<b>-{col_drop:.1f}%</b><br/><font size='6.5' color='#4B5563'>{b_col:.0f}% -&gt; {r_col:.0f}%</font>",
+            cell_center_style,
+        )
+        cost_p = Paragraph(
+            f"<b>{cost_pri}</b><br/><font size='6.5' color='#4B5563'>{cost_sec}</font>",
+            cell_center_style,
+        )
+
+        matrix_rows.append(
+            [
+                f"#{rank_val}",
+                bldg_p,
+                f"{occupants}",
+                f"{b_drift:.2f}% -> {r_drift:.2f}%",
+                drop_p,
+                cost_p,
+                f"{lives:.1f}",
+                decision,
+            ]
+        )
+
+        if decision == "FUND":
+            decision_styles.append(("BACKGROUND", (7, idx), (7, idx), EMERALD_BG))
+            decision_styles.append(("TEXTCOLOR", (7, idx), (7, idx), EMERALD_TEXT))
+        else:
+            decision_styles.append(
+                ("BACKGROUND", (7, idx), (7, idx), colors.HexColor("#E2E8F0"))
+            )
+            decision_styles.append(("TEXTCOLOR", (7, idx), (7, idx), SLATE_MUTED))
+
+    matrix_tbl = Table(
+        matrix_rows,
+        colWidths=[
+            0.42 * inch,
+            1.88 * inch,
+            0.65 * inch,
+            1.05 * inch,
+            0.95 * inch,
+            0.90 * inch,
+            0.65 * inch,
+            0.70 * inch,
+        ],
+    )
+    matrix_tbl.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTNAME", (7, 1), (7, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_DARK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("TEXTCOLOR", (0, 1), (6, -1), SLATE_INK),
+                ("ROWBACKGROUNDS", (0, 1), (6, -1), [colors.white, SURFACE_LIGHT]),
+                ("ALIGN", (0, 0), (0, -1), "CENTER"),
+                ("ALIGN", (2, 0), (7, -1), "CENTER"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GREY),
+                ("PADDING", (0, 0), (-1, -1), 4.0),
+                *decision_styles,
+            ]
+        )
+    )
+    story.append(matrix_tbl)
+    story.append(Spacer(1, 8))
+
+    # 4. Vector Horizontal Bar Chart
+    story.append(
+        Paragraph("3. BASELINE vs. POST-TRIAGE COLLAPSE RISK (%)", section_hdr)
+    )
+    story.append(_build_portfolio_collapse_risk_chart(ordered_buildings))
+    story.append(Spacer(1, 6))
+
+    # 5. Engineering Methodology & Compliance Notes
+    story.append(
+        Paragraph("4. BCP-2021 &amp; FEMA P-58 TRIAGE METHODOLOGY", section_hdr)
+    )
+    method_rows = [
+        [
+            "Analysis Component",
+            "Engineering Basis & Standard",
+        ],
+        [
+            "Nonlinear Time-History",
+            Paragraph(
+                "3D OpenSeesPy fiber-section frame models (Concrete02 / Steel02) with BCP-2021 soil site amplification (Classes B-E) and 2.0% interstory drift limit.",
+                cell_style,
+            ),
+        ],
+        [
+            "Collapse Fragility & ROI",
+            Paragraph(
+                "Multi-level Incremental Dynamic Analysis (IDA) fitted to FEMA P-58 lognormal collapse fragility curves; economic loss avoided includes structural + non-structural asset protection.",
+                cell_style,
+            ),
+        ],
+        [
+            "Grant Knapsack Allocation",
+            Paragraph(
+                f"Exact 0/1 combinatorial optimization over N={total_buildings} buildings maximizing {portfolio_data.get('objective', 'lives_and_value')} within {budget_pri} ({budget_sec}) cap.",
+                cell_style,
+            ),
+        ],
+    ]
+    method_tbl = Table(method_rows, colWidths=[1.8 * inch, 5.4 * inch])
+    method_tbl.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, 1), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (1, 1), (1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.2),
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_DARK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("TEXTCOLOR", (0, 1), (-1, -1), SLATE_MUTED),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SURFACE_LIGHT]),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GREY),
+                ("PADDING", (0, 0), (-1, -1), 3.5),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ]
+        )
+    )
+    story.append(method_tbl)
 
     doc.build(story)
     return str(out_file)

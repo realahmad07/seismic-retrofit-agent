@@ -1,17 +1,26 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
+const USD_TO_PKR = 276.4;
+
 const state = {
   catalog: null,
+  currency: "USD",
+  workspaceMode: "building", // "building" | "district"
   sourceType: "archetype", // "archetype" | "ifc"
   uploadedIfcPath: null,
   targetDriftPct: 2.0,
-  viewMode: "single", // "single" | "split"
+  viewMode: "single", // "single" | "split" | "modal"
+  stressHeatmap: true,
+  activeModeIndex: 0,
   activeSessionId: null,
   sessionRuns: [],
   pareto: null,
   baselineRun: null,
   activeRun: null,
+  lastFragility: null,
+  activePortfolio: null,
+  portfolioPresets: null,
   runCache: new Map(),
   playing: false,
   playheadSec: 0,
@@ -21,6 +30,12 @@ const state = {
   eventSource: null,
   lastBuildingKey: null,
   selectedMemberMesh: null,
+  bayEditorActive: false,
+  activeBayTool: "xbrace",
+  draftPlan: null,
+  bayHitMeshes: [],
+  bayHoverMeshes: [],
+  draftPlanGroup: null,
 };
 
 const el = {
@@ -31,12 +46,30 @@ const el = {
   splitLabelRight: document.getElementById("split-label-right"),
   btnViewSingle: document.getElementById("btn-view-single"),
   btnViewSplit: document.getElementById("btn-view-split"),
+  btnViewModal: document.getElementById("btn-view-modal"),
+  btnStressHeatmap: document.getElementById("btn-stress-heatmap"),
+  btnBayEditor: document.getElementById("btn-bay-editor"),
+  bayHoverTooltip: document.getElementById("bay-hover-tooltip"),
+  baySandboxBar: document.getElementById("bay-sandbox-bar"),
+  bayDraftReadout: document.getElementById("bay-draft-readout"),
+  chkBayMirror: document.getElementById("chk-bay-mirror"),
+  chkBayRedteam: document.getElementById("chk-bay-redteam"),
+  btnBayReset: document.getElementById("btn-bay-reset"),
+  btnBayRerun: document.getElementById("btn-bay-rerun"),
+  inpCopilot: document.getElementById("inp-copilot"),
+  btnCopilotAsk: document.getElementById("btn-copilot-ask"),
+  modalSelectorStrip: document.getElementById("modal-selector-strip"),
+  btnMode1: document.getElementById("btn-mode-1"),
+  btnMode2: document.getElementById("btn-mode-2"),
+  btnMode3: document.getElementById("btn-mode-3"),
+  feaStressLegend: document.getElementById("fea-stress-legend"),
   inspectorCard: document.getElementById("inspector-card"),
   btnCloseInspector: document.getElementById("btn-close-inspector"),
   inspId: document.getElementById("insp-id"),
   inspType: document.getElementById("insp-type"),
   inspStory: document.getElementById("insp-story"),
   inspSpec: document.getElementById("insp-spec"),
+  inspLiveDcr: document.getElementById("insp-live-dcr"),
   inspDemand: document.getElementById("insp-demand"),
   inspStatus: document.getElementById("insp-status"),
   contextLabel: document.getElementById("active-context-label"),
@@ -67,6 +100,10 @@ const el = {
   visionVulnerabilities: document.getElementById("vision-vulnerabilities"),
   selectGm: document.getElementById("select-gm"),
   gmMeta: document.getElementById("gm-meta"),
+  gmFileInput: document.getElementById("gm-file-input"),
+  btnUploadGm: document.getElementById("btn-upload-gm"),
+  btnSampleAt2: document.getElementById("btn-sample-at2"),
+  gmCustomBadge: document.getElementById("gm-custom-badge"),
   selectSiteClass: document.getElementById("select-site-class"),
   chkAftershock: document.getElementById("chk-aftershock"),
   chkNoS1Braces: document.getElementById("chk-no-s1-braces"),
@@ -125,7 +162,49 @@ const el = {
   scaleSlider: document.getElementById("scale-slider"),
   scaleVal: document.getElementById("scale-val"),
   btnShake: document.getElementById("btn-shake"),
+  btnWsBuilding: document.getElementById("btn-ws-building"),
+  btnWsDistrict: document.getElementById("btn-ws-district"),
+  btnCurrUsd: document.getElementById("btn-curr-usd"),
+  btnCurrPkr: document.getElementById("btn-curr-pkr"),
+  districtTriageOverlay: document.getElementById("district-triage-overlay"),
+  lblDistrictBudget: document.getElementById("lbl-district-budget"),
+  inpDistrictBudgetSlider: document.getElementById("inp-district-budget-slider"),
+  inpDistrictBudget: document.getElementById("inp-district-budget"),
+  selectDistrictObjective: document.getElementById("select-district-objective"),
+  selectDistrictGm: document.getElementById("select-district-gm"),
+  btnRunDistrictTriage: document.getElementById("btn-run-district-triage"),
+  btnExportDistrictPdf: document.getElementById("btn-export-district-pdf"),
+  chkDistrictCustom: document.getElementById("chk-district-custom"),
+  districtTriageStatus: document.getElementById("district-triage-status"),
+  dkpiUtilization: document.getElementById("dkpi-utilization"),
+  dkpiFunded: document.getElementById("dkpi-funded"),
+  dkpiRisk: document.getElementById("dkpi-risk"),
+  dkpiLives: document.getElementById("dkpi-lives"),
+  dkpiRoi: document.getElementById("dkpi-roi"),
+  districtExecRec: document.getElementById("district-exec-rec"),
+  districtTriageTbody: document.getElementById("district-triage-tbody"),
 };
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatMoney(usdAmount) {
+  if (usdAmount == null || Number.isNaN(Number(usdAmount))) return "—";
+  const usd = Number(usdAmount);
+  if (state.currency === "PKR") {
+    const pkr = usd * USD_TO_PKR;
+    if (Math.abs(pkr) >= 1_000_000) {
+      return `PKR ${(pkr / 1_000_000).toFixed(2)}M`;
+    }
+    return `Rs. ${Math.round(pkr).toLocaleString()}`;
+  }
+  return `$${Math.round(usd).toLocaleString()}`;
+}
 
 // Swiss Architectural Daylight Three.js Setup
 const renderer = new THREE.WebGLRenderer({ canvas: el.canvas, antialias: true });
@@ -323,6 +402,11 @@ function clearSlotGroup(slot) {
   slot.memberVisuals = [];
   slot.pickables = [];
   slot.slabMeshes = [];
+  if (slot === primarySlot) {
+    state.bayHitMeshes = [];
+    state.bayHoverMeshes = [];
+    state.draftPlanGroup = null;
+  }
 }
 
 function toThreeVec(node, center, disp = [0, 0, 0], scale = 1) {
@@ -401,24 +485,35 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
   const beamW = buildingSpec?.beam_w_m || 0.30;
   const beamH = buildingSpec?.beam_h_m || 0.45;
 
-  for (const m of members) {
+  for (let memberIdx = 0; memberIdx < members.length; memberIdx++) {
+    const m = members[memberIdx];
     const ni = slot.nodesById.get(m.i);
     const nj = slot.nodesById.get(m.j);
     if (!ni || !nj) continue;
 
     if (m.kind === "damper") {
       const grp = new THREE.Group();
+      const barrelMat = MAT_DAMPER_BARREL.clone();
       const rod = new THREE.Mesh(UNIT_CYL, MAT_DAMPER_ROD);
-      const barrel = new THREE.Mesh(UNIT_CYL, MAT_DAMPER_BARREL);
+      const barrel = new THREE.Mesh(UNIT_CYL, barrelMat);
       rod.castShadow = true;
       barrel.castShadow = true;
-      rod.userData = { memberMeta: m, baseMat: MAT_DAMPER_ROD };
-      barrel.userData = { memberMeta: m, baseMat: MAT_DAMPER_BARREL };
+      rod.userData = { memberMeta: m, memberIdx, baseMat: MAT_DAMPER_ROD };
+      barrel.userData = { memberMeta: m, memberIdx, baseMat: barrelMat };
       grp.add(rod, barrel);
       positionDamperGroup(grp, toThreeVec(ni, center), toThreeVec(nj, center));
       slot.group.add(grp);
       slot.pickables.push(barrel, rod);
-      slot.memberVisuals.push({ isDamper: true, group: grp, i: m.i, j: m.j, meta: m });
+      slot.memberVisuals.push({
+        isDamper: true,
+        group: grp,
+        barrel,
+        baseColorHex: 0xd97706,
+        memberIdx,
+        i: m.i,
+        j: m.j,
+        meta: m,
+      });
       continue;
     }
 
@@ -441,10 +536,11 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
       if (m.yielded) mat = MAT_YIELDED;
     }
 
-    const mesh = new THREE.Mesh(UNIT_BOX, mat);
+    const memberMat = mat.clone();
+    const mesh = new THREE.Mesh(UNIT_BOX, memberMat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    mesh.userData = { memberMeta: m, baseMat: mat };
+    mesh.userData = { memberMeta: m, memberIdx, baseMat: memberMat };
     mesh.add(new THREE.LineSegments(UNIT_BOX_EDGES, edgeMat));
 
     // Steel-collar bands on jacketed RC columns
@@ -460,7 +556,17 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     positionPrismMesh(mesh, toThreeVec(ni, center), toThreeVec(nj, center), widthX, depthZ);
     slot.group.add(mesh);
     slot.pickables.push(mesh);
-    slot.memberVisuals.push({ isDamper: false, mesh, i: m.i, j: m.j, widthX, depthZ, meta: m });
+    slot.memberVisuals.push({
+      isDamper: false,
+      mesh,
+      baseColorHex: mat.color.getHex(),
+      memberIdx,
+      i: m.i,
+      j: m.j,
+      widthX,
+      depthZ,
+      meta: m,
+    });
   }
 
   // Translucent architectural floor slabs
@@ -576,6 +682,160 @@ function updatePhaseTag(phase) {
   }
 }
 
+const _cConcrete = new THREE.Color(0xa3abb5);
+const _cCobalt = new THREE.Color(0x2563eb);
+const _cAmber = new THREE.Color(0xd97706);
+const _cVermilion = new THREE.Color(0xdc2626);
+const _cBraceBase = new THREE.Color(0x1d4ed8);
+const _cBraceElectric = new THREE.Color(0x0284c7);
+const _cDamperBase = new THREE.Color(0xd97706);
+const _cDamperHot = new THREE.Color(0xea580c);
+const _cTemp = new THREE.Color();
+
+function applyStressColorToMember(mv, dcr) {
+  const v = THREE.MathUtils.clamp(dcr || 0, 0, 1.5);
+  if (mv.isDamper) {
+    const mat = mv.barrel?.material;
+    if (!mat) return;
+    const t = THREE.MathUtils.clamp(v / 1.0, 0, 1);
+    _cTemp.copy(_cDamperBase).lerp(_cDamperHot, t);
+    mat.color.copy(_cTemp);
+    mat.emissive.setHex(t > 0.45 ? 0xea580c : 0x000000);
+    mat.emissiveIntensity = t > 0.45 ? 0.25 * t : 0;
+    return;
+  }
+
+  const mat = mv.mesh?.material;
+  if (!mat) return;
+  if (mv.meta.kind === "brace") {
+    if (v <= 0.7) {
+      _cTemp.copy(_cBraceBase).lerp(_cBraceElectric, v / 0.7);
+    } else {
+      _cTemp.copy(_cBraceElectric).lerp(_cAmber, Math.min(1, (v - 0.7) / 0.5));
+    }
+    mat.color.copy(_cTemp);
+    mat.emissive.setHex(v > 0.75 ? 0x0284c7 : 0x000000);
+    mat.emissiveIntensity = v > 0.75 ? 0.22 : 0;
+    return;
+  }
+
+  // Concrete columns & beams: Architectural FEA ramp
+  if (v <= 0.35) {
+    _cTemp.copy(_cConcrete);
+  } else if (v <= 0.7) {
+    _cTemp.copy(_cConcrete).lerp(_cCobalt, (v - 0.35) / 0.35);
+  } else if (v <= 0.95) {
+    _cTemp.copy(_cCobalt).lerp(_cAmber, (v - 0.7) / 0.25);
+  } else {
+    _cTemp.copy(_cAmber).lerp(_cVermilion, Math.min(1, (v - 0.95) / 0.1));
+  }
+  mat.color.copy(_cTemp);
+  if (v >= 0.98) {
+    mat.emissive.setHex(0xb91c1c);
+    mat.emissiveIntensity = 0.28;
+  } else {
+    mat.emissive.setHex(0x000000);
+    mat.emissiveIntensity = 0;
+  }
+}
+
+function restoreMemberStaticColor(mv) {
+  if (mv.isDamper) {
+    if (mv.barrel?.material) {
+      mv.barrel.material.color.setHex(mv.baseColorHex || 0xd97706);
+      mv.barrel.material.emissive.setHex(0x000000);
+      mv.barrel.material.emissiveIntensity = 0;
+    }
+    return;
+  }
+  const mat = mv.mesh?.material;
+  if (!mat) return;
+  mat.color.setHex(mv.baseColorHex || 0xa3abb5);
+  if (mv.meta.yielded) {
+    mat.emissive.setHex(0xb91c1c);
+    mat.emissiveIntensity = 0.25;
+  } else {
+    mat.emissive.setHex(0x000000);
+    mat.emissiveIntensity = 0;
+  }
+}
+
+function updateModalSelectorButtons(runData) {
+  const modes = runData?.telemetry?.modes || [];
+  const btns = [el.btnMode1, el.btnMode2, el.btnMode3];
+  btns.forEach((btn, idx) => {
+    if (!btn) return;
+    const m = modes[idx];
+    if (m) {
+      const mInfo =
+        m.mode_type === "X-Sway"
+          ? `X-Sway (Mx: ${Math.round(m.mass_x_pct)}%)`
+          : m.mode_type === "Y-Sway"
+          ? `Y-Sway (My: ${Math.round(m.mass_y_pct)}%)`
+          : "Torsion";
+      btn.textContent = `Mode ${m.mode} · T${m.mode}=${Number(m.period_s).toFixed(2)}s · ${mInfo}`;
+      btn.disabled = false;
+    } else {
+      btn.textContent = `Mode ${idx + 1} · —`;
+      btn.disabled = true;
+    }
+    btn.classList.toggle("active", idx === state.activeModeIndex);
+  });
+}
+
+function applyModalFrameToSlot(slot, modeIdx, tSec) {
+  const modes = slot.runData?.telemetry?.modes;
+  if (!modes || !modes[modeIdx]) return;
+  const mode = modes[modeIdx];
+  const shapes = mode.shapes || {};
+  const amp = 0.75 * Math.sin(2 * Math.PI * 0.75 * tSec);
+
+  const interpPos = new Map();
+  const nodeMag = new Map();
+  for (const [id, node] of slot.nodesById.entries()) {
+    const phi = shapes[id] || [0, 0, 0];
+    const disp = [phi[0] * amp, phi[1] * amp, phi[2] * amp * 0.35];
+    const p = toThreeVec(node, slot.center, disp, 1.0);
+    interpPos.set(id, p);
+    nodeMag.set(id, Math.hypot(phi[0], phi[1]));
+    const nm = slot.nodeMeshes.get(id);
+    if (nm) nm.position.copy(p);
+  }
+
+  for (const mv of slot.memberVisuals) {
+    const p1 = interpPos.get(mv.i);
+    const p2 = interpPos.get(mv.j);
+    if (!p1 || !p2) continue;
+    if (mv.isDamper) {
+      positionDamperGroup(mv.group, p1, p2);
+    } else {
+      positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
+      const mag = Math.min(1, 0.5 * ((nodeMag.get(mv.i) || 0) + (nodeMag.get(mv.j) || 0)));
+      if (mv.mesh?.material && mv.meta.kind !== "brace") {
+        _cTemp.copy(_cConcrete).lerp(_cCobalt, mag);
+        mv.mesh.material.color.copy(_cTemp);
+        mv.mesh.material.emissive.setHex(0x000000);
+        mv.mesh.material.emissiveIntensity = 0;
+      }
+    }
+  }
+
+  for (const slab of slot.slabMeshes) {
+    let sx = 0, sz = 0, sy = 0, count = 0;
+    for (const nid of slab.nodeIds) {
+      const n = slot.nodesById.get(nid);
+      const p = interpPos.get(nid);
+      if (n && p) {
+        sx += p.x - (n.x - slot.center.x);
+        sz += p.z - (n.y - slot.center.y);
+        sy += p.y - 0.06;
+        count++;
+      }
+    }
+    if (count > 0) slab.mesh.position.set(sx / count, sy / count, sz / count);
+  }
+}
+
 function applyInterpolatedFrameToSlot(slot, tSec) {
   const frames = slot.runData?.telemetry?.frames;
   if (!frames || !frames.length) return null;
@@ -614,12 +874,32 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
     if (nm) nm.position.copy(p);
   }
 
+  const s0 = f0.stress || null;
+  const s1 = f1.stress || s0;
+
   for (const mv of slot.memberVisuals) {
     const p1 = interpPos.get(mv.i);
     const p2 = interpPos.get(mv.j);
     if (!p1 || !p2) continue;
     if (mv.isDamper) positionDamperGroup(mv.group, p1, p2);
     else positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
+
+    if (state.stressHeatmap && s0 && mv.memberIdx !== undefined && mv.memberIdx < s0.length) {
+      const v0 = s0[mv.memberIdx] || 0;
+      const v1 = s1 && mv.memberIdx < s1.length ? s1[mv.memberIdx] || 0 : v0;
+      const liveDcr = v0 + (v1 - v0) * alpha;
+      applyStressColorToMember(mv, liveDcr);
+      if (
+        slot === primarySlot &&
+        state.selectedMemberMesh &&
+        state.selectedMemberMesh.userData?.memberIdx === mv.memberIdx &&
+        el.inspLiveDcr
+      ) {
+        el.inspLiveDcr.textContent = liveDcr.toFixed(2);
+      }
+    } else if (!state.stressHeatmap) {
+      restoreMemberStaticColor(mv);
+    }
   }
 
   for (const slab of slot.slabMeshes) {
@@ -785,6 +1065,7 @@ function renderSpectrumChart() {
 // Parallel IDA Collapse Fragility & Economic ROI Renderers
 function renderFragilityChartAndRoi(fragData) {
   if (!fragData || !fragData.fragility_curves) return;
+  state.lastFragility = fragData;
   const fc = fragData.fragility_curves;
   const pgaList = fc.pga_g || [];
   const baseProb = fc.baseline_collapse_pct || fc.baseline_collapse_prob || [];
@@ -827,7 +1108,7 @@ function renderFragilityChartAndRoi(fragData) {
     el.roiCollapseRisk.textContent = `${baseRisk.toFixed(0)}% -> ${retRisk.toFixed(0)}%`;
   }
   if (el.roiLossAvoided) {
-    el.roiLossAvoided.textContent = `$${Math.round(lossAvoided).toLocaleString()}`;
+    el.roiLossAvoided.textContent = formatMoney(lossAvoided);
   }
   if (el.roiMultiple) {
     el.roiMultiple.textContent = `${roiMult.toFixed(2)}x`;
@@ -897,9 +1178,14 @@ function renderParetoAndBoq(run) {
       const rad = active ? 6 : 4.5;
       return `<g class="pareto-node" data-run-id="${r.run_id}" style="cursor:pointer;">
         <circle cx="${cx}" cy="${cy}" r="${rad}" fill="${fill}" stroke="${active ? "#111827" : "#FFFFFF"}" stroke-width="${active ? 2 : 1}"/>
-        <title>${r.label}: $${Math.round(r.total_cost_usd)} | ${r.max_drift_pct.toFixed(2)}%</title>
+        <title>${r.label}: ${formatMoney(r.total_cost_usd)} | ${r.max_drift_pct.toFixed(2)}%</title>
       </g>`;
     }).join("");
+
+    const maxCostLbl =
+      state.currency === "PKR"
+        ? `PKR ${((maxCost * USD_TO_PKR) / 1_000_000).toFixed(1)}M`
+        : `$${Math.round(maxCost / 1000)}k`;
 
     el.paretoSvgWrap.innerHTML = `
       <svg viewBox="0 0 ${W} ${H}" width="100%" height="165">
@@ -908,7 +1194,7 @@ function renderParetoAndBoq(run) {
         <line x1="${pad}" y1="${limY.toFixed(1)}" x2="${W - pad}" y2="${limY.toFixed(1)}" stroke="#111827" stroke-dasharray="4 3" stroke-width="1"/>
         ${frontPath ? `<path d="${frontPath}" fill="none" stroke="#047857" stroke-width="1.3" stroke-dasharray="3 2"/>` : ""}
         ${circles}
-        <text x="${W - pad}" y="${H - 8}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">$${Math.round(maxCost / 1000)}k</text>
+        <text x="${W - pad}" y="${H - 8}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">${maxCostLbl}</text>
         <text x="${pad + 3}" y="${pad + 4}" font-size="8" fill="#64748B" font-family="JetBrains Mono">${maxDrift.toFixed(1)}%</text>
       </svg>`;
 
@@ -929,10 +1215,10 @@ function renderParetoAndBoq(run) {
   const carbon = Number(boq.embodied_carbon_kg_co2e ?? s.embodied_carbon_kg_co2e ?? 0);
 
   el.boqTable.innerHTML = `
-    <div class="boq-row"><span>Steel Braces (${steelKg.toFixed(1)} kg)</span><span class="mono-xs">$${steelUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span></div>
-    <div class="boq-row"><span>Viscous Dampers (${damperCnt} units)</span><span class="mono-xs">$${damperUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span></div>
-    <div class="boq-row"><span>RC Column Jacketing (${jacketM3.toFixed(2)} m&sup3;)</span><span class="mono-xs">$${jacketUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span></div>
-    <div class="boq-row boq-total"><span>Total Cost / CO2e</span><span class="mono-xs">$${totalUsd.toLocaleString(undefined, { maximumFractionDigits: 0 })} · ${carbon.toFixed(0)} kg</span></div>
+    <div class="boq-row"><span>Steel Braces (${steelKg.toFixed(1)} kg)</span><span class="mono-xs">${formatMoney(steelUsd)}</span></div>
+    <div class="boq-row"><span>Viscous Dampers (${damperCnt} units)</span><span class="mono-xs">${formatMoney(damperUsd)}</span></div>
+    <div class="boq-row"><span>RC Column Jacketing (${jacketM3.toFixed(2)} m&sup3;)</span><span class="mono-xs">${formatMoney(jacketUsd)}</span></div>
+    <div class="boq-row boq-total"><span>Total Cost / CO2e</span><span class="mono-xs">${formatMoney(totalUsd)} · ${carbon.toFixed(0)} kg</span></div>
   `;
 }
 
@@ -949,7 +1235,7 @@ function renderMetricsAndChart(run) {
   el.mTorsion.textContent = s.max_torsion_ratio != null ? `${Number(s.max_torsion_ratio).toFixed(2)}` : "—";
   el.mCost.textContent =
     s.estimated_retrofit_cost_usd != null
-      ? `$${Number(s.estimated_retrofit_cost_usd).toLocaleString(undefined, { maximumFractionDigits: 0 })}`
+      ? formatMoney(s.estimated_retrofit_cost_usd)
       : "—";
   el.mCarbon.textContent = s.embodied_carbon_kg_co2e != null ? `${Number(s.embodied_carbon_kg_co2e).toFixed(0)}kg` : "—";
 
@@ -1123,6 +1409,15 @@ function appendTrace(kind, text, agentAuthor = null) {
   } else if (agentAuthor === "pareto_optimizer_agent") {
     roleCls = "role-pareto";
     badgeHtml = `<span class="role-tag tag-pareto">PARETO</span>`;
+  } else if (agentAuthor === "engineer") {
+    roleCls = "role-diagnostician";
+    badgeHtml = `<span class="role-tag tag-diag">ENGINEER</span>`;
+  } else if (agentAuthor === "copilot_adk") {
+    roleCls = "role-architect";
+    badgeHtml = `<span class="role-tag tag-arch">COPILOT · GEMINI ADK</span>`;
+  } else if (agentAuthor === "copilot_local") {
+    roleCls = "role-pareto";
+    badgeHtml = `<span class="role-tag tag-pareto">COPILOT · LOCAL PARSER</span>`;
   }
   div.className = `trace-entry ${roleCls}`;
   div.innerHTML = `${badgeHtml}<span></span>`;
@@ -1588,6 +1883,20 @@ el.canvas.addEventListener("pointerup", (e) => {
   if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) > 5) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
+
+  if (state.bayEditorActive) {
+    const ndcX = (e.clientX / w) * 2 - 1;
+    const ndcY = -(e.clientY / h) * 2 + 1;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+    const bayHits = raycaster.intersectObjects(state.bayHitMeshes, false);
+    if (bayHits.length > 0 && bayHits[0].object.userData?.bay) {
+      applyBayToolClick(bayHits[0].object.userData.bay);
+    }
+    return;
+  }
+
   const midX = Math.floor(w / 2);
   let targetSlot = primarySlot;
   let vx = 0, vw = w;
@@ -1783,6 +2092,120 @@ el.selectGm.addEventListener("change", () => {
   updateActiveContextLabel();
 });
 
+function registerCustomGmInDropdown(data) {
+  if (!state.catalog) state.catalog = { archetypes: [], ground_motions: [] };
+  const existingIdx = state.catalog.ground_motions.findIndex((g) => g.id === data.id);
+  const entry = {
+    id: data.id,
+    name: data.name,
+    pga_g: data.pga_g,
+    dt: data.dt,
+    duration_s: data.duration_s,
+    dominant_freq_hz: data.dominant_freq_hz,
+    format: data.format,
+    custom: true,
+  };
+  if (existingIdx >= 0) state.catalog.ground_motions[existingIdx] = entry;
+  else state.catalog.ground_motions.push(entry);
+
+  let opt = Array.from(el.selectGm.options).find((o) => o.value === data.id);
+  if (!opt) {
+    opt = document.createElement("option");
+    opt.value = data.id;
+    el.selectGm.appendChild(opt);
+  }
+  opt.textContent = `${data.name} (${data.pga_g}g)`;
+  el.selectGm.value = data.id;
+  el.selectGm.dispatchEvent(new Event("change"));
+
+  if (el.gmCustomBadge) {
+    const fmtLabel = data.format === "PEER_AT2" ? ".AT2" : ".CSV";
+    el.gmCustomBadge.textContent = `CUSTOM ${fmtLabel} · ${Number(data.pga_g).toFixed(2)}g`;
+    el.gmCustomBadge.classList.remove("hidden");
+  }
+}
+
+async function uploadGroundMotionFile(file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const resp = await fetch("/api/ground-motions/upload", { method: "POST", body: fd });
+    const data = await resp.json();
+    if (!resp.ok) {
+      el.gmMeta.textContent = `Upload error: ${data.detail || "Invalid seismograph"}`;
+      return;
+    }
+    registerCustomGmInDropdown(data);
+  } catch (err) {
+    el.gmMeta.textContent = `Upload failed: ${err}`;
+  }
+}
+
+async function loadSampleAt2() {
+  try {
+    const resp = await fetch("/api/ground-motions/sample-at2", { method: "POST" });
+    const data = await resp.json();
+    if (!resp.ok) {
+      el.gmMeta.textContent = `Sample error: ${data.detail || "Failed to load .AT2"}`;
+      return;
+    }
+    registerCustomGmInDropdown(data);
+  } catch (err) {
+    el.gmMeta.textContent = `Sample .AT2 failed: ${err}`;
+  }
+}
+
+el.btnUploadGm?.addEventListener("click", () => el.gmFileInput?.click());
+el.gmFileInput?.addEventListener("change", (e) => {
+  const f = e.target.files?.[0];
+  if (f) uploadGroundMotionFile(f);
+  e.target.value = "";
+});
+el.btnSampleAt2?.addEventListener("click", loadSampleAt2);
+
+el.btnViewModal?.addEventListener("click", () => {
+  state.viewMode = "modal";
+  state.playing = false;
+  el.btnPlay.textContent = "Play";
+  el.btnViewSingle?.classList.remove("active");
+  el.btnViewSplit?.classList.remove("active");
+  el.btnViewModal.classList.add("active");
+  el.splitOverlay?.classList.add("hidden");
+  el.modalSelectorStrip?.classList.remove("hidden");
+  el.feaStressLegend?.classList.add("hidden");
+  updateModalSelectorButtons(state.activeRun);
+  frameBuildingCamera(false);
+});
+
+el.btnViewSingle?.addEventListener("click", () => {
+  el.btnViewModal?.classList.remove("active");
+  el.modalSelectorStrip?.classList.add("hidden");
+  el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+});
+
+el.btnViewSplit?.addEventListener("click", () => {
+  el.btnViewModal?.classList.remove("active");
+  el.modalSelectorStrip?.classList.add("hidden");
+  el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+});
+
+el.btnStressHeatmap?.addEventListener("click", () => {
+  state.stressHeatmap = !state.stressHeatmap;
+  el.btnStressHeatmap.classList.toggle("active", state.stressHeatmap);
+  if (state.viewMode !== "modal") {
+    el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+  }
+  if (state.activeRun) applyInterpolatedFrameToSlot(primarySlot, state.playheadSec);
+  if (baselineSlot.runData) applyInterpolatedFrameToSlot(baselineSlot, state.playheadSec);
+});
+
+[el.btnMode1, el.btnMode2, el.btnMode3].forEach((btn, idx) => {
+  btn?.addEventListener("click", () => {
+    state.activeModeIndex = idx;
+    updateModalSelectorButtons(state.activeRun);
+  });
+});
+
 el.ifcDropzone.addEventListener("click", () => el.ifcFileInput.click());
 el.ifcFileInput.addEventListener("change", (e) => {
   const f = e.target.files?.[0];
@@ -1844,7 +2267,9 @@ function animate(now) {
   const dt = Math.min(0.05, (now - lastTick) * 0.001);
   lastTick = now;
 
-  if (state.playing && state.durationSec > 0) {
+  if (state.viewMode === "modal") {
+    applyModalFrameToSlot(primarySlot, state.activeModeIndex, now * 0.001);
+  } else if (state.playing && state.durationSec > 0) {
     state.playheadSec += dt;
     if (state.playheadSec > state.durationSec) state.playheadSec = 0;
     applyInterpolatedFrameToSlot(primarySlot, state.playheadSec);
@@ -1893,6 +2318,937 @@ function animate(now) {
     renderer.render(primarySlot.scene, camera);
   }
 }
+
+// Phase 10B: Interactive 3D Bay Click-to-Edit Sandbox & Conversational Copilot Dock
+function getActiveBuildingSpec() {
+  return (
+    state.activeRun?.building_spec ||
+    state.catalog?.archetypes.find((a) => a.id === el.selectArchetype?.value) ||
+    null
+  );
+}
+
+function clonePlan(plan) {
+  return {
+    braces: (plan?.braces || []).map((b) => ({ ...b })),
+    dampers: (plan?.dampers || []).map((d) => ({ ...d })),
+    jackets: (plan?.jackets || []).map((j) => ({ ...j })),
+  };
+}
+
+function computeSpecAxes(spec) {
+  const xs = [0], ys = [0], zs = [0];
+  (spec.x_bays || []).forEach((d) => xs.push(xs[xs.length - 1] + d));
+  (spec.y_bays || []).forEach((d) => ys.push(ys[ys.length - 1] + d));
+  (spec.story_heights || []).forEach((d) => zs.push(zs[zs.length - 1] + d));
+  return { xs, ys, zs, center: primarySlot.center || { x: 0, y: 0 } };
+}
+
+function clearBayHitMeshes() {
+  for (const m of state.bayHitMeshes) {
+    primarySlot.group.remove(m);
+    m.geometry?.dispose();
+    m.material?.dispose();
+  }
+  state.bayHitMeshes = [];
+}
+
+function clearBayHoverMeshes() {
+  for (const grp of state.bayHoverMeshes) {
+    primarySlot.group.remove(grp);
+    grp.traverse((obj) => {
+      obj.geometry?.dispose();
+      obj.material?.dispose();
+    });
+  }
+  state.bayHoverMeshes = [];
+}
+
+function clearDraftPlanGroup() {
+  if (!state.draftPlanGroup) return;
+  primarySlot.group.remove(state.draftPlanGroup);
+  state.draftPlanGroup.traverse((obj) => {
+    if (obj.geometry && obj.geometry !== UNIT_BOX && obj.geometry !== UNIT_BOX_EDGES && obj.geometry !== UNIT_CYL) {
+      obj.geometry.dispose();
+    }
+    if (obj.material && obj.material !== MAT_BRACE && obj.material !== MAT_BRACE_EDGE && obj.material !== MAT_DAMPER_ROD && obj.material !== MAT_DAMPER_BARREL) {
+      obj.material.dispose();
+    }
+  });
+  state.draftPlanGroup = null;
+}
+
+function makeBayDescriptor(spec, xs, ys, zs, center, story, axis, bayIndex, gridLine) {
+  const z0 = zs[story - 1];
+  const z1 = zs[story];
+  const h = z1 - z0;
+  if (axis === "X") {
+    const x0 = xs[bayIndex];
+    const x1 = xs[bayIndex + 1];
+    const w = x1 - x0;
+    const pos = new THREE.Vector3(0.5 * (x0 + x1) - center.x, 0.5 * (z0 + z1), ys[gridLine] - center.y);
+    return { story, axis: "X", bay_index: bayIndex, grid_line: gridLine, w, h, center: pos, rotY: 0 };
+  }
+  const y0 = ys[bayIndex];
+  const y1 = ys[bayIndex + 1];
+  const w = y1 - y0;
+  const pos = new THREE.Vector3(xs[gridLine] - center.x, 0.5 * (z0 + z1), 0.5 * (y0 + y1) - center.y);
+  return { story, axis: "Y", bay_index: bayIndex, grid_line: gridLine, w, h, center: pos, rotY: Math.PI / 2 };
+}
+
+function buildBayHitMeshes(spec) {
+  clearBayHitMeshes();
+  if (!spec) return;
+  const { xs, ys, zs, center } = computeSpecAxes(spec);
+  const hitMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  for (let s = 1; s <= spec.story_heights.length; s++) {
+    for (let gl = 0; gl <= spec.y_bays.length; gl++) {
+      for (let bi = 0; bi < spec.x_bays.length; bi++) {
+        const bay = makeBayDescriptor(spec, xs, ys, zs, center, s, "X", bi, gl);
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bay.w, bay.h), hitMat.clone());
+        mesh.position.copy(bay.center);
+        mesh.rotation.y = bay.rotY;
+        mesh.userData = { bay };
+        primarySlot.group.add(mesh);
+        state.bayHitMeshes.push(mesh);
+      }
+    }
+    for (let gl = 0; gl <= spec.x_bays.length; gl++) {
+      for (let bi = 0; bi < spec.y_bays.length; bi++) {
+        const bay = makeBayDescriptor(spec, xs, ys, zs, center, s, "Y", bi, gl);
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bay.w, bay.h), hitMat.clone());
+        mesh.position.copy(bay.center);
+        mesh.rotation.y = bay.rotY;
+        mesh.userData = { bay };
+        primarySlot.group.add(mesh);
+        state.bayHitMeshes.push(mesh);
+      }
+    }
+  }
+  hitMat.dispose();
+}
+
+function getMirroredTargets(bay, spec) {
+  const targets = [bay];
+  if (!el.chkBayMirror?.checked || !spec) return targets;
+  const maxGrid = bay.axis === "X" ? spec.y_bays.length : spec.x_bays.length;
+  const mirrorLine = maxGrid - bay.grid_line;
+  if (mirrorLine !== bay.grid_line && mirrorLine >= 0 && mirrorLine <= maxGrid) {
+    const { xs, ys, zs, center } = computeSpecAxes(spec);
+    targets.push(makeBayDescriptor(spec, xs, ys, zs, center, bay.story, bay.axis, bay.bay_index, mirrorLine));
+  }
+  return targets;
+}
+
+function showBayHoverHighlight(bay) {
+  clearBayHoverMeshes();
+  const spec = getActiveBuildingSpec();
+  const targets = getMirroredTargets(bay, spec);
+  for (const t of targets) {
+    const grp = new THREE.Group();
+    const planeGeo = new THREE.PlaneGeometry(t.w, t.h);
+    const fillMat = new THREE.MeshBasicMaterial({
+      color: 0x2563eb,
+      transparent: true,
+      opacity: 0.12,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const fillMesh = new THREE.Mesh(planeGeo, fillMat);
+    const wire = new THREE.LineSegments(
+      new THREE.EdgesGeometry(planeGeo),
+      new THREE.LineBasicMaterial({ color: 0x1d4ed8 })
+    );
+    grp.add(fillMesh, wire);
+    grp.position.copy(t.center);
+    grp.rotation.y = t.rotY;
+    grp.renderOrder = 5;
+    primarySlot.group.add(grp);
+    state.bayHoverMeshes.push(grp);
+  }
+}
+
+function updateBayDraftReadout() {
+  if (!el.bayDraftReadout || !state.draftPlan) return;
+  const b = state.draftPlan.braces.length;
+  const d = state.draftPlan.dampers.length;
+  const j = state.draftPlan.jackets.length;
+  el.bayDraftReadout.textContent = `Draft: ${b} braces · ${d} dampers · ${j} jacketed`;
+}
+
+function renderDraftPlanInViewport() {
+  clearDraftPlanGroup();
+  const spec = getActiveBuildingSpec();
+  if (!spec || !state.draftPlan) return;
+
+  const jacketStories = new Set(state.draftPlan.jackets.map((j) => Number(j.story)));
+  for (const mv of primarySlot.memberVisuals) {
+    if (mv.meta.kind === "brace" || mv.meta.kind === "damper") {
+      if (mv.mesh) mv.mesh.visible = false;
+      if (mv.group) mv.group.visible = false;
+    } else if (mv.meta.kind === "column" && mv.mesh) {
+      const isJacketed = jacketStories.has(Number(mv.meta.story));
+      mv.mesh.material.color.setHex(isJacketed ? 0x64748b : 0xa3abb5);
+      mv.mesh.material.emissive.setHex(isJacketed ? 0x1d4ed8 : 0x000000);
+      mv.mesh.material.emissiveIntensity = isJacketed ? 0.12 : 0;
+    }
+  }
+
+  const { xs, ys, zs, center } = computeSpecAxes(spec);
+  const group = new THREE.Group();
+
+  const bayCorners = (item) => {
+    const z0 = zs[item.story - 1];
+    const z1 = zs[item.story];
+    if (item.axis === "X") {
+      const x0 = xs[item.bay_index];
+      const x1 = xs[item.bay_index + 1];
+      const y = ys[item.grid_line];
+      return {
+        bl: new THREE.Vector3(x0 - center.x, z0, y - center.y),
+        br: new THREE.Vector3(x1 - center.x, z0, y - center.y),
+        tl: new THREE.Vector3(x0 - center.x, z1, y - center.y),
+        tr: new THREE.Vector3(x1 - center.x, z1, y - center.y),
+        tm: new THREE.Vector3(0.5 * (x0 + x1) - center.x, z1, y - center.y),
+      };
+    }
+    const y0 = ys[item.bay_index];
+    const y1 = ys[item.bay_index + 1];
+    const x = xs[item.grid_line];
+    return {
+      bl: new THREE.Vector3(x - center.x, z0, y0 - center.y),
+      br: new THREE.Vector3(x - center.x, z0, y1 - center.y),
+      tl: new THREE.Vector3(x - center.x, z1, y0 - center.y),
+      tr: new THREE.Vector3(x - center.x, z1, y1 - center.y),
+      tm: new THREE.Vector3(x - center.x, z1, 0.5 * (y0 + y1) - center.y),
+    };
+  };
+
+  const addBraceSegment = (p1, p2) => {
+    const mesh = new THREE.Mesh(UNIT_BOX, MAT_BRACE.clone());
+    mesh.castShadow = true;
+    mesh.add(new THREE.LineSegments(UNIT_BOX_EDGES, MAT_BRACE_EDGE));
+    positionPrismMesh(mesh, p1, p2, 0.12, 0.12);
+    group.add(mesh);
+  };
+
+  for (const b of state.draftPlan.braces) {
+    const c = bayCorners(b);
+    const pat = (b.pattern || "X_BRACE").toUpperCase();
+    if (pat === "DIAGONAL") {
+      addBraceSegment(c.bl, c.tr);
+    } else if (pat === "CHEVRON") {
+      addBraceSegment(c.bl, c.tm);
+      addBraceSegment(c.br, c.tm);
+    } else {
+      addBraceSegment(c.bl, c.tr);
+      addBraceSegment(c.br, c.tl);
+    }
+  }
+
+  const addDamperSegment = (p1, p2) => {
+    const grp = new THREE.Group();
+    const rod = new THREE.Mesh(UNIT_CYL, MAT_DAMPER_ROD);
+    const barrel = new THREE.Mesh(UNIT_CYL, MAT_DAMPER_BARREL.clone());
+    grp.add(rod, barrel);
+    positionDamperGroup(grp, p1, p2);
+    group.add(grp);
+  };
+
+  for (const d of state.draftPlan.dampers) {
+    const c = bayCorners(d);
+    const pat = (d.pattern || "CHEVRON").toUpperCase();
+    if (pat === "DIAGONAL") {
+      addDamperSegment(c.bl, c.tr);
+    } else {
+      addDamperSegment(c.bl, c.tm);
+      addDamperSegment(c.br, c.tm);
+    }
+  }
+
+  primarySlot.group.add(group);
+  state.draftPlanGroup = group;
+}
+
+function applyBayToolClick(bay) {
+  if (!state.draftPlan) state.draftPlan = clonePlan(state.activeRun?.plan);
+  const spec = getActiveBuildingSpec();
+  const targets = getMirroredTargets(bay, spec);
+  const tool = state.activeBayTool || "xbrace";
+
+  const matchesBay = (item, t) =>
+    Number(item.story) === Number(t.story) &&
+    item.axis === t.axis &&
+    Number(item.bay_index) === Number(t.bay_index) &&
+    Number(item.grid_line) === Number(t.grid_line);
+
+  for (const t of targets) {
+    const prevBraces = state.draftPlan.braces.length;
+    const prevDampers = state.draftPlan.dampers.length;
+    state.draftPlan.braces = state.draftPlan.braces.filter((b) => !matchesBay(b, t));
+    state.draftPlan.dampers = state.draftPlan.dampers.filter((d) => !matchesBay(d, t));
+    const removedBayElement =
+      state.draftPlan.braces.length < prevBraces || state.draftPlan.dampers.length < prevDampers;
+
+    if (tool === "xbrace" || tool === "diagonal" || tool === "chevron") {
+      const patMap = { xbrace: "X_BRACE", diagonal: "DIAGONAL", chevron: "CHEVRON" };
+      state.draftPlan.braces.push({
+        story: t.story,
+        axis: t.axis,
+        bay_index: t.bay_index,
+        grid_line: t.grid_line,
+        pattern: patMap[tool],
+        area_cm2: 25.0,
+      });
+    } else if (tool === "damper") {
+      state.draftPlan.dampers.push({
+        story: t.story,
+        axis: t.axis,
+        bay_index: t.bay_index,
+        grid_line: t.grid_line,
+        pattern: "CHEVRON",
+        damping_coeff_kns_m: 650.0,
+        alpha: 1.0,
+        strut_stiffness_kn_m: 120000.0,
+      });
+    } else if (tool === "jacket") {
+      if (!state.draftPlan.jackets.some((j) => Number(j.story) === Number(t.story))) {
+        state.draftPlan.jackets.push({
+          story: t.story,
+          added_thickness_m: 0.10,
+          concrete_fc_kpa: 32000.0,
+        });
+      }
+    } else if (tool === "erase" && !removedBayElement) {
+      state.draftPlan.jackets = state.draftPlan.jackets.filter((j) => Number(j.story) !== Number(t.story));
+    }
+  }
+
+  renderDraftPlanInViewport();
+  updateBayDraftReadout();
+}
+
+function setBayEditorActive(active) {
+  state.bayEditorActive = active;
+  el.btnBayEditor?.classList.toggle("active", active);
+
+  if (active) {
+    if (state.viewMode !== "single") {
+      state.viewMode = "single";
+      el.btnViewSingle?.classList.add("active");
+      el.btnViewSplit?.classList.remove("active");
+      el.btnViewModal?.classList.remove("active");
+      el.modalSelectorStrip?.classList.add("hidden");
+      el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+      updateSplitOverlayGeometry();
+      frameBuildingCamera(false);
+    }
+    state.playing = false;
+    state.playheadSec = 0;
+    el.btnPlay.textContent = "Play";
+    if (state.activeRun) applyInterpolatedFrameToSlot(primarySlot, 0);
+    updateTimeReadout();
+    closeInspector();
+
+    state.draftPlan = clonePlan(state.activeRun?.plan);
+    el.baySandboxBar?.classList.remove("hidden");
+    buildBayHitMeshes(getActiveBuildingSpec());
+    renderDraftPlanInViewport();
+    updateBayDraftReadout();
+  } else {
+    el.baySandboxBar?.classList.add("hidden");
+    el.bayHoverTooltip?.classList.add("hidden");
+    el.canvas.style.cursor = "";
+    clearBayHoverMeshes();
+    clearBayHitMeshes();
+    clearDraftPlanGroup();
+    for (const mv of primarySlot.memberVisuals) {
+      if (mv.mesh) mv.mesh.visible = true;
+      if (mv.group) mv.group.visible = true;
+    }
+    if (state.activeRun) {
+      applyInterpolatedFrameToSlot(primarySlot, state.playheadSec);
+    }
+  }
+}
+
+el.btnBayEditor?.addEventListener("click", () => {
+  setBayEditorActive(!state.bayEditorActive);
+});
+
+el.btnViewSplit?.addEventListener("click", () => {
+  if (state.bayEditorActive) setBayEditorActive(false);
+});
+
+el.btnViewModal?.addEventListener("click", () => {
+  if (state.bayEditorActive) setBayEditorActive(false);
+});
+
+el.canvas.addEventListener("pointermove", (e) => {
+  if (!state.bayEditorActive) return;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const ndcX = (e.clientX / w) * 2 - 1;
+  const ndcY = -(e.clientY / h) * 2 + 1;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+  const hits = raycaster.intersectObjects(state.bayHitMeshes, false);
+  if (hits.length > 0 && hits[0].object.userData?.bay) {
+    const bay = hits[0].object.userData.bay;
+    showBayHoverHighlight(bay);
+    if (el.bayHoverTooltip) {
+      el.bayHoverTooltip.textContent = `S${bay.story} · ${bay.axis}-Axis · Bay ${bay.bay_index} · Line ${bay.grid_line}`;
+      el.bayHoverTooltip.style.left = `${e.clientX + 14}px`;
+      el.bayHoverTooltip.style.top = `${e.clientY + 14}px`;
+      el.bayHoverTooltip.classList.remove("hidden");
+    }
+    el.canvas.style.cursor = "crosshair";
+  } else {
+    clearBayHoverMeshes();
+    el.bayHoverTooltip?.classList.add("hidden");
+    el.canvas.style.cursor = "";
+  }
+});
+
+el.canvas.addEventListener("pointerleave", () => {
+  if (!state.bayEditorActive) return;
+  clearBayHoverMeshes();
+  el.bayHoverTooltip?.classList.add("hidden");
+  el.canvas.style.cursor = "";
+});
+
+document.querySelectorAll(".bay-tool-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".bay-tool-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.activeBayTool = btn.getAttribute("data-tool") || "xbrace";
+  });
+});
+
+el.btnBayReset?.addEventListener("click", () => {
+  state.draftPlan = clonePlan(state.activeRun?.plan);
+  renderDraftPlanInViewport();
+  updateBayDraftReadout();
+});
+
+el.btnBayRerun?.addEventListener("click", async () => {
+  if (!state.activeSessionId) {
+    appendTrace("error", "Run Quick Compare or Autonomous Agent first to create a session before simulating custom edits.");
+    return;
+  }
+  const plan = state.draftPlan || clonePlan(state.activeRun?.plan);
+  const origLabel = el.btnBayRerun.textContent;
+  el.btnBayRerun.disabled = true;
+  el.btnBayRerun.textContent = "Simulating...";
+  setButtonsBusy(true, "Simulating manual 3D bay edit...");
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/simulate-custom`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        braces: plan.braces,
+        dampers: plan.dampers,
+        jackets: plan.jackets,
+        label: "Manual 3D Edit",
+        run_red_team: Boolean(el.chkBayRedteam?.checked),
+        base_run_id: state.activeRun?.run_id || null,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      appendTrace("error", data.detail || "Custom 3D simulation failed.");
+      return;
+    }
+    const newRun = data.run;
+    if (newRun) {
+      if (data.red_team_report && !newRun.red_team_report) {
+        newRun.red_team_report = data.red_team_report;
+      }
+      state.runCache.set(newRun.run_id, newRun);
+      if (!state.sessionRuns.some((r) => r.run_id === newRun.run_id)) {
+        state.sessionRuns.push(newRun);
+      }
+      if (data.pareto) state.pareto = data.pareto;
+      setBayEditorActive(false);
+      appendTrace(
+        "role-architect",
+        `${newRun.label || "Manual 3D Edit"}: drift=${Number(newRun.summary?.max_drift_pct ?? 0).toFixed(2)}% | cost=$${Number(newRun.summary?.estimated_retrofit_cost_usd ?? 0).toLocaleString()} | passes=${newRun.summary?.passes_code}`,
+        "architect_agent"
+      );
+      await selectRun(newRun.run_id, true);
+      await refreshSessions();
+    }
+  } catch (err) {
+    appendTrace("error", String(err));
+  } finally {
+    el.btnBayRerun.disabled = false;
+    el.btnBayRerun.textContent = origLabel;
+    setButtonsBusy(false);
+  }
+});
+
+async function submitCopilotPrompt(message) {
+  const prompt = (message || "").trim();
+  if (!prompt) return;
+  if (!state.activeSessionId) {
+    appendTrace("error", "Run Quick Compare or Autonomous Agent first to start a session before asking Copilot.");
+    return;
+  }
+
+  appendTrace("role-diagnostician", prompt, "engineer");
+  if (el.btnCopilotAsk) {
+    el.btnCopilotAsk.disabled = true;
+    el.btnCopilotAsk.textContent = "...";
+  }
+  if (el.inpCopilot) el.inpCopilot.disabled = true;
+
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/copilot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: prompt,
+        active_run_id: state.activeRun?.run_id || null,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      appendTrace("error", data.detail || "Copilot request failed.");
+      return;
+    }
+
+    const modeRaw = String(data.mode || data.engine || data.backend || "").toLowerCase();
+    const badgeAuthor = modeRaw.includes("gemini") || modeRaw.includes("adk") ? "copilot_adk" : "copilot_local";
+    const replyText = data.reply || data.message || data.text || "Copilot action completed.";
+    appendTrace("role-architect", replyText, badgeAuthor);
+
+    if (data.pareto) state.pareto = data.pareto;
+    if (data.red_team_report && state.activeRun) {
+      state.activeRun.red_team_report = data.red_team_report;
+    }
+
+    const createdRun = data.created_run || data.run || null;
+    if (createdRun) {
+      if (data.red_team_report && !createdRun.red_team_report) {
+        createdRun.red_team_report = data.red_team_report;
+      }
+      state.runCache.set(createdRun.run_id, createdRun);
+      if (!state.sessionRuns.some((r) => r.run_id === createdRun.run_id)) {
+        state.sessionRuns.push(createdRun);
+      }
+      if (state.bayEditorActive) setBayEditorActive(false);
+      await selectRun(createdRun.run_id, true);
+      await refreshSessions();
+    } else if (data.red_team_report && state.activeRun) {
+      renderMetricsAndChart(state.activeRun);
+    }
+  } catch (err) {
+    appendTrace("error", String(err));
+  } finally {
+    if (el.btnCopilotAsk) {
+      el.btnCopilotAsk.disabled = false;
+      el.btnCopilotAsk.textContent = "Ask";
+    }
+    if (el.inpCopilot) el.inpCopilot.disabled = false;
+  }
+}
+
+document.querySelectorAll(".copilot-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    const prompt = chip.getAttribute("data-prompt") || chip.textContent;
+    if (el.inpCopilot) el.inpCopilot.value = "";
+    submitCopilotPrompt(prompt);
+  });
+});
+
+el.btnCopilotAsk?.addEventListener("click", () => {
+  const prompt = el.inpCopilot?.value || "";
+  if (el.inpCopilot) el.inpCopilot.value = "";
+  submitCopilotPrompt(prompt);
+});
+
+el.inpCopilot?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const prompt = el.inpCopilot.value || "";
+    el.inpCopilot.value = "";
+    submitCopilotPrompt(prompt);
+  }
+});
+
+// =========================================================================
+// Phase 10C: Global Currency Toggle, Workspace Switcher & District Triage
+// =========================================================================
+
+const PRESET_TO_ARCHETYPE = {
+  lahore_soft_story_3f: "lahore_soft_story_3f",
+  kashmir_school_2f: "kashmir_masonry_2f",
+  islamabad_midrise_4f: "islamabad_midrise_4f",
+};
+
+let reallocateDebounceTimer = null;
+
+function setCurrency(curr) {
+  state.currency = curr === "PKR" ? "PKR" : "USD";
+  el.btnCurrUsd?.classList.toggle("active", state.currency === "USD");
+  el.btnCurrPkr?.classList.toggle("active", state.currency === "PKR");
+
+  if (state.activeRun) {
+    renderMetricsAndChart(state.activeRun);
+    renderParetoAndBoq(state.activeRun);
+  }
+  if (state.lastFragility) {
+    renderFragilityChartAndRoi(state.lastFragility);
+  }
+  if (el.lblDistrictBudget) {
+    const budgetVal = Number(el.inpDistrictBudget?.value || el.inpDistrictBudgetSlider?.value || 15000);
+    el.lblDistrictBudget.textContent = formatMoney(budgetVal);
+  }
+  if (state.activePortfolio) {
+    renderDistrictPortfolio(state.activePortfolio);
+  } else if (state.portfolioPresets?.presets) {
+    renderDistrictPresetsPreview(state.portfolioPresets.presets);
+  }
+}
+
+function populateDistrictGroundMotions() {
+  if (!el.selectDistrictGm || !state.catalog?.ground_motions?.length) return;
+  if (el.selectDistrictGm.options.length > 0) return;
+  const currentBuildingGm = el.selectGm?.value || "muzaffarabad_2005_z4";
+  el.selectDistrictGm.innerHTML = state.catalog.ground_motions
+    .map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === currentBuildingGm ? "selected" : ""}>${escapeHtml(g.name)} (${g.pga_g}g)</option>`)
+    .join("");
+}
+
+function renderDistrictPresetsPreview(presets) {
+  if (!el.districtTriageTbody || !Array.isArray(presets) || !presets.length) return;
+  el.districtTriageTbody.innerHTML = presets
+    .map((p, idx) => {
+      return `
+        <tr>
+          <td class="mono-xs muted">#${idx + 1}</td>
+          <td>
+            <div><strong>${escapeHtml(p.name)}</strong></div>
+            <div class="mono-xs muted">${escapeHtml(p.category || "Municipal Structure")}</div>
+          </td>
+          <td class="mono-xs">Class ${escapeHtml(p.default_site_class || p.site_class || "D")}</td>
+          <td class="mono-xs">${p.occupants ?? "—"}</td>
+          <td class="mono-xs muted">Pending triage</td>
+          <td>
+            <div class="district-risk-bars">
+              <div class="district-risk-row"><span class="mono-xs muted">Pre</span><div class="district-risk-track"><div class="district-risk-fill-before" style="width:0%"></div></div><span class="mono-xs muted">—</span></div>
+              <div class="district-risk-row"><span class="mono-xs muted">Post</span><div class="district-risk-track"><div class="district-risk-fill-after" style="width:0%"></div></div><span class="mono-xs muted">—</span></div>
+            </div>
+          </td>
+          <td class="mono-xs muted">${escapeHtml(p.recommended_retrofit || "Auto-select")}</td>
+          <td class="mono-xs muted">—</td>
+          <td class="mono-xs muted">—</td>
+          <td><span class="micro-badge badge-neutral">READY</span></td>
+          <td>
+            <button class="btn btn-secondary district-load-btn" data-building-id="${escapeHtml(p.building_id)}" data-site-class="${escapeHtml(p.default_site_class || p.site_class || "D")}" type="button">Load in 3D &rarr;</button>
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  el.districtTriageTbody.querySelectorAll(".district-load-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bId = btn.getAttribute("data-building-id");
+      const siteCls = btn.getAttribute("data-site-class") || "D";
+      loadDistrictBuildingIn3D({ building_id: bId, site_class: siteCls });
+    });
+  });
+}
+
+async function loadPortfolioPresets() {
+  try {
+    const resp = await fetch("/api/portfolio/presets");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.portfolioPresets = data;
+    if (!state.activePortfolio && Array.isArray(data.presets)) {
+      renderDistrictPresetsPreview(data.presets);
+    }
+  } catch (err) {
+    console.warn("Failed to load portfolio presets", err);
+  }
+}
+
+function setWorkspaceMode(mode) {
+  state.workspaceMode = mode === "district" ? "district" : "building";
+  const isDistrict = state.workspaceMode === "district";
+  el.btnWsBuilding?.classList.toggle("active", !isDistrict);
+  el.btnWsDistrict?.classList.toggle("active", isDistrict);
+  if (el.districtTriageOverlay) {
+    el.districtTriageOverlay.classList.toggle("hidden", !isDistrict);
+  }
+  if (isDistrict) {
+    populateDistrictGroundMotions();
+    if (el.lblDistrictBudget) {
+      const budgetVal = Number(el.inpDistrictBudget?.value || el.inpDistrictBudgetSlider?.value || 15000);
+      el.lblDistrictBudget.textContent = formatMoney(budgetVal);
+    }
+    if (el.inpDistrictBudgetSlider) {
+      updateSliderFill(el.inpDistrictBudgetSlider);
+    }
+    if (!state.activePortfolio && !state.portfolioPresets) {
+      loadPortfolioPresets();
+    }
+  }
+}
+
+function renderDistrictPortfolio(data) {
+  if (!data) return;
+  const s = data.summary || {};
+  const buildings = data.buildings || [];
+
+  if (el.dkpiUtilization) {
+    const utilPct = Number(s.budget_utilization_pct ?? 0).toFixed(1);
+    el.dkpiUtilization.textContent = `${utilPct}% (${formatMoney(s.allocated_usd ?? 0)})`;
+  }
+  if (el.dkpiFunded) {
+    el.dkpiFunded.textContent = `${s.funded_count ?? 0} / ${s.total_buildings ?? buildings.length}`;
+  }
+  if (el.dkpiRisk) {
+    const before = Number(s.district_collapse_risk_before_pct ?? 0).toFixed(1);
+    const after = Number(s.district_collapse_risk_after_pct ?? 0).toFixed(1);
+    el.dkpiRisk.textContent = `${before}% -> ${after}%`;
+  }
+  if (el.dkpiLives) {
+    el.dkpiLives.textContent = `~${Number(s.total_lives_protected ?? 0).toFixed(1)}`;
+  }
+  if (el.dkpiRoi) {
+    el.dkpiRoi.textContent = `${Number(s.portfolio_roi_multiple ?? 0).toFixed(2)}x`;
+  }
+  if (el.districtExecRec) {
+    if (s.executive_recommendation) {
+      el.districtExecRec.textContent = s.executive_recommendation;
+      el.districtExecRec.classList.remove("hidden");
+    } else {
+      el.districtExecRec.classList.add("hidden");
+    }
+  }
+
+  if (!el.districtTriageTbody) return;
+  if (!buildings.length) {
+    el.districtTriageTbody.innerHTML = `<tr><td colspan="11" class="district-empty-cell">No buildings returned in portfolio triage.</td></tr>`;
+    return;
+  }
+
+  el.districtTriageTbody.innerHTML = buildings
+    .map((b, idx) => {
+      const preRisk = Math.max(0, Math.min(100, Number(b.baseline_collapse_prob_pct ?? 0)));
+      const postRisk = Math.max(0, Math.min(100, Number(b.retrofit_collapse_prob_pct ?? 0)));
+      const isFunded = b.decision === "FUND";
+      const badgeCls = isFunded ? "badge-pass" : "badge-neutral";
+      const badgeLbl = isFunded ? "FUND" : "DEFER";
+      return `
+        <tr>
+          <td class="mono-xs">#${b.rank ?? idx + 1}</td>
+          <td>
+            <div><strong>${escapeHtml(b.name)}</strong></div>
+            <div class="mono-xs muted">${escapeHtml(b.category || "Municipal")}</div>
+          </td>
+          <td class="mono-xs">Class ${escapeHtml(b.site_class || "D")}</td>
+          <td class="mono-xs">${b.occupants ?? "—"}</td>
+          <td class="mono-xs">${Number(b.baseline_drift_pct ?? 0).toFixed(2)}% &rarr; ${Number(b.retrofit_drift_pct ?? 0).toFixed(2)}%</td>
+          <td>
+            <div class="district-risk-bars">
+              <div class="district-risk-row">
+                <span class="mono-xs muted">Pre</span>
+                <div class="district-risk-track"><div class="district-risk-fill-before" style="width:${preRisk.toFixed(0)}%"></div></div>
+                <span class="mono-xs">${preRisk.toFixed(0)}%</span>
+              </div>
+              <div class="district-risk-row">
+                <span class="mono-xs muted">Post</span>
+                <div class="district-risk-track"><div class="district-risk-fill-after" style="width:${postRisk.toFixed(0)}%"></div></div>
+                <span class="mono-xs">${postRisk.toFixed(0)}%</span>
+              </div>
+            </div>
+          </td>
+          <td class="mono-xs">${escapeHtml(b.retrofit_summary || "—")}</td>
+          <td class="mono-xs">${formatMoney(b.retrofit_cost_usd)}</td>
+          <td class="mono-xs">${Number(b.retrofit_roi_multiple ?? 0).toFixed(2)}x</td>
+          <td><span class="micro-badge ${badgeCls}">${badgeLbl}</span></td>
+          <td>
+            <button class="btn btn-secondary district-load-btn" data-building-id="${escapeHtml(b.building_id)}" type="button">Load in 3D &rarr;</button>
+          </td>
+        </tr>`;
+    })
+    .join("");
+
+  el.districtTriageTbody.querySelectorAll(".district-load-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bId = btn.getAttribute("data-building-id");
+      const bObj = buildings.find((item) => item.building_id === bId) || { building_id: bId };
+      loadDistrictBuildingIn3D(bObj);
+    });
+  });
+}
+
+async function loadDistrictBuildingIn3D(buildingObj) {
+  setWorkspaceMode("building");
+  const bId = buildingObj?.building_id || "";
+  const siteCls = buildingObj?.site_class || "D";
+  const gmId = el.selectDistrictGm?.value || el.selectGm?.value || "muzaffarabad_2005_z4";
+
+  if (el.selectSiteClass && siteCls) {
+    el.selectSiteClass.value = siteCls;
+  }
+  if (el.selectGm && gmId) {
+    el.selectGm.value = gmId;
+    el.selectGm.dispatchEvent(new Event("change"));
+  }
+
+  const catalogArchIds = new Set((state.catalog?.archetypes || []).map((a) => a.id));
+  const mappedArch = catalogArchIds.has(bId) ? bId : PRESET_TO_ARCHETYPE[bId];
+
+  if (mappedArch && el.selectArchetype) {
+    state.sourceType = "archetype";
+    el.tabArchetype?.click();
+    el.selectArchetype.value = mappedArch;
+    el.selectArchetype.dispatchEvent(new Event("change"));
+    await runQuickCompare({ sourceType: "archetype", sourceIdOrPath: mappedArch });
+    return;
+  }
+
+  if (bId === "custom_active_building" && state.activeSessionId) {
+    await loadSessionDetail(state.activeSessionId);
+    return;
+  }
+
+  if (buildingObj?.building_spec) {
+    buildPreviewFromSpec(buildingObj.building_spec);
+    if (el.contextLabel) {
+      el.contextLabel.textContent = buildingObj.name || bId;
+    }
+    frameBuildingCamera(false);
+  }
+}
+
+async function runDistrictTriage() {
+  const budgetUsd = Number(el.inpDistrictBudget?.value || el.inpDistrictBudgetSlider?.value || 15000);
+  const gmId = el.selectDistrictGm?.value || el.selectGm?.value || "muzaffarabad_2005_z4";
+  const objective = el.selectDistrictObjective?.value || "lives_and_value";
+  const includeActiveSessionId = el.chkDistrictCustom?.checked ? state.activeSessionId : null;
+
+  if (el.btnRunDistrictTriage) {
+    el.btnRunDistrictTriage.disabled = true;
+    el.btnRunDistrictTriage.textContent = "Running Portfolio Solver...";
+  }
+  if (el.districtTriageStatus) {
+    el.districtTriageStatus.textContent = `Running parallel OpenSeesPy nonlinear triage under ${gmId}...`;
+  }
+
+  try {
+    const resp = await fetch("/api/portfolio/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        budget_usd: budgetUsd,
+        ground_motion_id: gmId,
+        objective,
+        include_active_session_id: includeActiveSessionId,
+      }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (el.districtTriageStatus) {
+        el.districtTriageStatus.textContent = data.detail || "District triage failed.";
+      }
+      return;
+    }
+    state.activePortfolio = data;
+    renderDistrictPortfolio(data);
+    if (el.districtTriageStatus) {
+      const rt = data.runtime_sec != null ? `${Number(data.runtime_sec).toFixed(2)}s` : "done";
+      el.districtTriageStatus.textContent = `Portfolio ${data.portfolio_id} evaluated in ${rt} · Adjust budget slider for instant 0/1 knapsack reallocation.`;
+    }
+  } catch (err) {
+    if (el.districtTriageStatus) {
+      el.districtTriageStatus.textContent = `District triage error: ${String(err)}`;
+    }
+  } finally {
+    if (el.btnRunDistrictTriage) {
+      el.btnRunDistrictTriage.disabled = false;
+      el.btnRunDistrictTriage.textContent = "Run Parallel District Triage";
+    }
+  }
+}
+
+function scheduleDistrictReallocate() {
+  const portfolioId = state.activePortfolio?.portfolio_id;
+  if (!portfolioId) return;
+
+  if (reallocateDebounceTimer) {
+    clearTimeout(reallocateDebounceTimer);
+  }
+  reallocateDebounceTimer = setTimeout(async () => {
+    const budgetUsd = Number(el.inpDistrictBudget?.value || el.inpDistrictBudgetSlider?.value || 15000);
+    const objective = el.selectDistrictObjective?.value || "lives_and_value";
+    try {
+      const resp = await fetch(`/api/portfolio/${encodeURIComponent(portfolioId)}/reallocate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ budget_usd: budgetUsd, objective }),
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      state.activePortfolio = { ...state.activePortfolio, ...data };
+      renderDistrictPortfolio(state.activePortfolio);
+    } catch (err) {
+      console.warn("Live knapsack reallocation failed", err);
+    }
+  }, 80);
+}
+
+el.btnCurrUsd?.addEventListener("click", () => setCurrency("USD"));
+el.btnCurrPkr?.addEventListener("click", () => setCurrency("PKR"));
+el.btnWsBuilding?.addEventListener("click", () => setWorkspaceMode("building"));
+el.btnWsDistrict?.addEventListener("click", () => setWorkspaceMode("district"));
+el.btnRunDistrictTriage?.addEventListener("click", () => runDistrictTriage());
+
+el.inpDistrictBudgetSlider?.addEventListener("input", () => {
+  const val = Number(el.inpDistrictBudgetSlider.value || 15000);
+  if (el.inpDistrictBudget) el.inpDistrictBudget.value = String(val);
+  if (el.lblDistrictBudget) el.lblDistrictBudget.textContent = formatMoney(val);
+  updateSliderFill(el.inpDistrictBudgetSlider);
+  scheduleDistrictReallocate();
+});
+
+el.inpDistrictBudget?.addEventListener("input", () => {
+  const val = Math.max(0, Number(el.inpDistrictBudget.value || 0));
+  if (el.inpDistrictBudgetSlider) {
+    const min = Number(el.inpDistrictBudgetSlider.min || 3000);
+    const max = Number(el.inpDistrictBudgetSlider.max || 50000);
+    el.inpDistrictBudgetSlider.value = String(Math.min(max, Math.max(min, val)));
+    updateSliderFill(el.inpDistrictBudgetSlider);
+  }
+  if (el.lblDistrictBudget) el.lblDistrictBudget.textContent = formatMoney(val);
+  scheduleDistrictReallocate();
+});
+
+el.selectDistrictObjective?.addEventListener("change", () => {
+  scheduleDistrictReallocate();
+});
+
+el.btnExportDistrictPdf?.addEventListener("click", () => {
+  const portfolioId = state.activePortfolio?.portfolio_id;
+  if (!portfolioId) {
+    if (el.districtTriageStatus) {
+      el.districtTriageStatus.textContent = "Run Parallel District Triage before exporting District PDF.";
+    }
+    return;
+  }
+  window.location.href = `/api/portfolio/${encodeURIComponent(portfolioId)}/export-pdf?currency=${encodeURIComponent(state.currency)}`;
+});
 
 async function init() {
   updateSliderFill(el.scrubber);

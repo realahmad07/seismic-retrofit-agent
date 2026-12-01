@@ -350,3 +350,19 @@ Visit **`http://127.0.0.1:8080`** in your browser to inspect the 3D model, run a
 ## License
 
 This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+
+---
+
+## Phase 10 Upgrades (Steps 10A – 10C)
+
+| Step | Capability | Key Modules |
+|---|---|---|
+| **10A** | Real Seismograph Upload (PEER `.AT2` / `.CSV`), OpenSeesPy 3D Eigenmodes (`Modes 1–3`), & Per-Frame Stress Heatmap (`Live DCR`) | `engine/seismograph.py`, `engine/solver.py`, `static/app.js` |
+| **10B** | Human-in-the-Loop Co-Design: Interactive 3D Bay Click-to-Edit Sandbox (`Symmetry Mirror`, ~1s re-sim) + Conversational ADK Structural Copilot | `agent/copilot.py`, `app.py`, `static/app.js` |
+| **10C** | City-Scale Municipal Portfolio Triage: Parallel Fragility, Exact 0/1 Knapsack Budget Allocator, Global `USD \| PKR` Toggle (`276.4`), & District PDF | `engine/portfolio.py`, `engine/pdf_report.py`, `agent/store.py` |
+
+### Run Full Step 10 Verification
+```powershell
+.\.venv\Scripts\python.exe -m pytest test_step10c.py test_step10b.py test_step10a.py test_step9d.py test_step8.py test_step7.py test_step6.py test_api.py -v
+```
+`14 passed` (OpenSeesPy + FastAPI + Swiss Daylight CAD UI).

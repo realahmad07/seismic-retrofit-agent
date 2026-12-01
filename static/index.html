@@ -35,6 +35,56 @@
     <div class="segmented segmented-inline" role="tablist">
       <button id="btn-view-single" class="seg-btn active" type="button">Single View</button>
       <button id="btn-view-split" class="seg-btn" type="button">Split Compare</button>
+      <button id="btn-view-modal" class="seg-btn" type="button">Modal Shapes</button>
+    </div>
+    <button id="btn-stress-heatmap" class="heatmap-toggle active" type="button" title="Toggle live 3D member stress heatmap">Stress Heatmap</button>
+    <button id="btn-bay-editor" class="heatmap-toggle" type="button" title="Toggle 3D Bay Click-to-Edit Sandbox">Bay Editor</button>
+  </div>
+
+  <!-- Floating Bay Hover Tooltip (3D Bay Click-to-Edit) -->
+  <div id="bay-hover-tooltip" class="bay-hover-tooltip hud-panel mono-xs hidden"></div>
+
+  <!-- Floating Swiss CAD Bay Sandbox Bar -->
+  <div id="bay-sandbox-bar" class="bay-sandbox-bar hud-panel hidden">
+    <div class="bay-sandbox-row">
+      <div class="bay-tool-group" role="toolbar" aria-label="Bay Retrofit Tools">
+        <button id="tool-xbrace" class="bay-tool-btn active" type="button" data-tool="xbrace">X-Brace</button>
+        <button id="tool-diag" class="bay-tool-btn" type="button" data-tool="diagonal">Diagonal</button>
+        <button id="tool-chevron" class="bay-tool-btn" type="button" data-tool="chevron">Chevron</button>
+        <button id="tool-damper" class="bay-tool-btn" type="button" data-tool="damper">Damper</button>
+        <button id="tool-jacket" class="bay-tool-btn" type="button" data-tool="jacket">RC Jacket</button>
+        <button id="tool-erase" class="bay-tool-btn" type="button" data-tool="erase">Erase</button>
+      </div>
+      <div class="bay-check-group">
+        <label class="bay-check-lbl"><input id="chk-bay-mirror" type="checkbox" checked /> Symmetry Mirror</label>
+        <label class="bay-check-lbl"><input id="chk-bay-redteam" type="checkbox" /> Run Red-Team</label>
+      </div>
+    </div>
+    <div class="bay-sandbox-row bay-sandbox-footer">
+      <span id="bay-draft-readout" class="mono-xs">Draft: 0 braces · 0 dampers · 0 jacketed</span>
+      <div class="bay-action-group">
+        <button id="btn-bay-reset" class="btn btn-secondary bay-reset-btn" type="button">Reset</button>
+        <button id="btn-bay-rerun" class="btn btn-primary bay-rerun-btn" type="button">Re-Run Physics (~1s)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Modal Selector Strip (shown in Modal Shapes mode) -->
+  <div id="modal-selector-strip" class="modal-selector-strip hud-panel hidden">
+    <button id="btn-mode-1" class="mode-btn active" type="button" data-mode="0">Mode 1 · —</button>
+    <button id="btn-mode-2" class="mode-btn" type="button" data-mode="1">Mode 2 · —</button>
+    <button id="btn-mode-3" class="mode-btn" type="button" data-mode="2">Mode 3 · —</button>
+  </div>
+
+  <!-- Floating FEA Stress Scale Legend (bottom-right of 3D viewport) -->
+  <div id="fea-stress-legend" class="fea-stress-legend hud-panel">
+    <div class="fea-legend-title">FEA STRESS (DCR)</div>
+    <div class="fea-legend-bar"></div>
+    <div class="fea-legend-ticks mono-xs">
+      <span>0.0 Elastic</span>
+      <span>0.5</span>
+      <span>0.85</span>
+      <span>1.0+ Yield</span>
     </div>
   </div>
 
@@ -49,7 +99,8 @@
       <div class="insp-row"><span class="muted">Type</span><span id="insp-type" class="mono-xs">—</span></div>
       <div class="insp-row"><span class="muted">Story</span><span id="insp-story" class="mono-xs">—</span></div>
       <div class="insp-row"><span class="muted">Section Spec</span><span id="insp-spec" class="mono-xs">—</span></div>
-      <div class="insp-row"><span class="muted">Demand Ratio</span><span id="insp-demand" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Live DCR</span><span id="insp-live-dcr" class="mono-xs">—</span></div>
+      <div class="insp-row"><span class="muted">Peak DCR</span><span id="insp-demand" class="mono-xs">—</span></div>
       <div class="insp-row"><span class="muted">Status</span><span id="insp-status" class="micro-badge badge-neutral">—</span></div>
     </div>
   </div>
@@ -60,9 +111,17 @@
       <span class="brand-mark"></span>
       <span class="brand-title">SEISMICGUARD</span>
       <span class="brand-sub">OpenSeesPy · OpenBIM · Google ADK</span>
+      <div class="segmented segmented-inline header-seg" role="tablist" aria-label="Workspace Mode">
+        <button id="btn-ws-building" class="seg-btn active" type="button">Building Audit</button>
+        <button id="btn-ws-district" class="seg-btn" type="button">District Triage</button>
+      </div>
     </div>
     <div id="active-context-label" class="header-center mono-sm">Loading catalog...</div>
     <div class="header-right">
+      <div class="segmented segmented-inline header-curr-seg" role="tablist" aria-label="Display Currency">
+        <button id="btn-curr-usd" class="seg-btn active" type="button">USD</button>
+        <button id="btn-curr-pkr" class="seg-btn" type="button">PKR</button>
+      </div>
       <button id="btn-export-ifc" class="btn-header" type="button" disabled>Export IFC4</button>
       <button id="btn-export-pdf" class="btn-header" type="button" disabled>PDF Dossier</button>
       <span id="badge-solver" class="micro-badge badge-neutral">OPENSEES</span>
@@ -120,6 +179,12 @@
       <span class="section-label">SEISMIC SCENARIO</span>
       <select id="select-gm" class="hud-select"></select>
       <div id="gm-meta" class="meta-box mono-xs"></div>
+      <div class="gm-upload-row">
+        <input id="gm-file-input" type="file" accept=".at2,.csv,.txt" hidden />
+        <button id="btn-upload-gm" class="btn btn-secondary btn-compact" type="button">Upload .AT2 / .CSV</button>
+        <button id="btn-sample-at2" class="btn btn-secondary btn-compact" type="button">Load Kashmir .AT2</button>
+      </div>
+      <div id="gm-custom-badge" class="gm-custom-badge micro-badge badge-cobalt hidden"></div>
       <div class="scenario-field" style="margin-top:7px;">
         <span class="section-label" style="font-size:9.5px; margin-bottom:3px;">SOIL SITE CLASS (BCP-2021)</span>
         <select id="select-site-class" class="hud-select">
@@ -259,6 +324,22 @@
         <summary class="report-summary">Final Engineering Report</summary>
         <div id="report-body" class="report-body custom-scroll"></div>
       </details>
+
+      <!-- Conversational Structural Copilot Dock -->
+      <div id="copilot-dock" class="copilot-dock">
+        <div class="section-header copilot-header">
+          <span class="section-label">STRUCTURAL COPILOT</span>
+        </div>
+        <div class="copilot-chips">
+          <button class="copilot-chip" type="button" data-prompt="Keep the ground floor open by removing Story 1 braces, jacket Story 1 columns, and add Story 2 chevron dampers">Open Ground Floor</button>
+          <button class="copilot-chip" type="button" data-prompt="Add symmetric Story 2 chevron dampers">Add S2 Dampers</button>
+          <button class="copilot-chip" type="button" data-prompt="Run a red team stress test on this design">Red-Team Audit</button>
+        </div>
+        <div class="copilot-input-row">
+          <input id="inp-copilot" class="hud-input" type="text" placeholder="Ask Copilot to modify braces, dampers, budget..." />
+          <button id="btn-copilot-ask" class="btn btn-primary" type="button">Ask</button>
+        </div>
+      </div>
     </div>
 
     <!-- Tab 2: Live Hysteresis Loop + Ground Acceleration -->
@@ -364,6 +445,124 @@
       </div>
     </footer>
   </div>
+
+  <!-- Full-Workspace Municipal District Triage Overlay -->
+  <section id="district-triage-overlay" class="district-overlay custom-scroll hidden" aria-label="Municipal District Retrofit Triage">
+    <div class="district-shell">
+      <div class="district-header-row">
+        <div>
+          <span class="section-label" style="margin-bottom: 2px;">MUNICIPAL PORTFOLIO &amp; DISTRICT RETROFIT TRIAGE</span>
+          <div class="district-subtitle muted">Parallel OpenSeesPy Nonlinear Portfolio Solver · Knapsack Budget Optimizer · BCP-2021 / FEMA P-58</div>
+        </div>
+        <div class="district-header-badges">
+          <span class="micro-badge badge-cobalt">PARALLEL OPENSEESPY</span>
+          <span class="micro-badge badge-neutral">0/1 KNAPSACK</span>
+        </div>
+      </div>
+
+      <!-- Control Strip -->
+      <div class="district-controls hud-panel">
+        <div class="district-controls-grid">
+          <div class="district-field district-budget-field">
+            <div class="district-field-head">
+              <span class="section-label" style="margin:0;">MUNICIPAL GRANT BUDGET</span>
+              <span id="lbl-district-budget" class="mono-sm district-budget-lbl">$15,000</span>
+            </div>
+            <div class="district-budget-inputs">
+              <input id="inp-district-budget-slider" class="cad-slider district-slider" type="range" min="3000" max="50000" step="500" value="15000" />
+              <input id="inp-district-budget" class="hud-input mono-xs district-budget-num" type="number" min="3000" max="50000" step="500" value="15000" />
+            </div>
+          </div>
+
+          <div class="district-field">
+            <label for="select-district-objective" class="section-label" style="margin-bottom:4px;">OPTIMIZATION OBJECTIVE</label>
+            <select id="select-district-objective" class="hud-select">
+              <option value="lives_and_value" selected>Lives + Value</option>
+              <option value="lives_only">Max Lives Saved</option>
+              <option value="max_roi">Max Financial ROI</option>
+            </select>
+          </div>
+
+          <div class="district-field">
+            <label for="select-district-gm" class="section-label" style="margin-bottom:4px;">DISTRICT EARTHQUAKE</label>
+            <select id="select-district-gm" class="hud-select"></select>
+          </div>
+
+          <div class="district-actions">
+            <button id="btn-run-district-triage" class="btn btn-primary district-run-btn" type="button">Run Parallel District Triage</button>
+            <button id="btn-export-district-pdf" class="btn btn-secondary district-pdf-btn" type="button">Export District PDF</button>
+          </div>
+        </div>
+
+        <div class="district-controls-footer">
+          <label class="checkbox-row">
+            <input id="chk-district-custom" type="checkbox" />
+            <span>Include Active Custom IFC/Photo Building</span>
+          </label>
+          <div id="district-triage-status" class="mono-xs muted">Ready to run parallel OpenSeesPy district triage across municipal building portfolio.</div>
+        </div>
+      </div>
+
+      <!-- 5 District Impact KPI Cards -->
+      <div class="district-kpi-grid">
+        <div class="district-kpi-card hud-panel">
+          <div class="metric-k">GRANT UTILIZATION</div>
+          <div id="dkpi-utilization" class="district-kpi-v mono">—</div>
+        </div>
+        <div class="district-kpi-card hud-panel">
+          <div class="metric-k">BUILDINGS FUNDED</div>
+          <div id="dkpi-funded" class="district-kpi-v mono">—</div>
+        </div>
+        <div class="district-kpi-card hud-panel">
+          <div class="metric-k">DISTRICT COLLAPSE RISK</div>
+          <div id="dkpi-risk" class="district-kpi-v mono">—</div>
+        </div>
+        <div class="district-kpi-card hud-panel">
+          <div class="metric-k">EST. LIVES PROTECTED</div>
+          <div id="dkpi-lives" class="district-kpi-v mono">—</div>
+        </div>
+        <div class="district-kpi-card hud-panel">
+          <div class="metric-k">PORTFOLIO ROI</div>
+          <div id="dkpi-roi" class="district-kpi-v mono">—</div>
+        </div>
+      </div>
+
+      <!-- Executive Recommendation Banner -->
+      <div id="district-exec-rec" class="district-exec-rec hud-panel hidden"></div>
+
+      <!-- Ranked Municipal Triage Table -->
+      <div class="district-table-wrap hud-panel">
+        <div class="district-table-head">
+          <span class="section-label" style="margin:0;">RANKED MUNICIPAL TRIAGE SCHEDULE</span>
+          <span class="mono-xs muted">Real OpenSeesPy Nonlinear Drift &amp; FEMA P-58 Collapse Fragility</span>
+        </div>
+        <div class="district-table-scroll custom-scroll">
+          <table id="district-triage-table" class="district-table">
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Building &amp; Category</th>
+                <th>Site Class</th>
+                <th>Occupants</th>
+                <th>Drift (Before &rarr; After)</th>
+                <th>Collapse Risk Before/After</th>
+                <th>Retrofit Tech</th>
+                <th>Cost</th>
+                <th>ROI</th>
+                <th>Decision</th>
+                <th>3D Audit</th>
+              </tr>
+            </thead>
+            <tbody id="district-triage-tbody">
+              <tr>
+                <td colspan="11" class="district-empty-cell">Click <strong>Run Parallel District Triage</strong> to evaluate the municipal building portfolio.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <script type="module" src="/static/app.js"></script>
 </body>

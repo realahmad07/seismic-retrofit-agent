@@ -103,6 +103,18 @@ class RunStore:
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_runs_session_iter ON runs (session_id, iteration)"
             )
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    portfolio_id TEXT PRIMARY KEY,
+                    created_at TEXT,
+                    ground_motion_id TEXT,
+                    budget_usd REAL,
+                    payload_json TEXT
+                )
+                """)
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_portfolios_created ON portfolios (created_at DESC)"
+            )
             self._conn.commit()
 
     def _row_to_run(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -433,6 +445,120 @@ class RunStore:
                 }
                 for row in rows
             ]
+
+    def get_next_iteration(self, session_id: str) -> int:
+        """Return the next sequential iteration number for a session."""
+        runs = self.list_session_runs(session_id)
+        if not runs:
+            return 0
+        return max(int(r.get("iteration", 0)) for r in runs) + 1
+
+    def get_session_context(self, session_id: str) -> dict[str, Any] | None:
+        """Return resolved session metadata (building_spec, ground_motion_id, site_class, aftershock, source_ifc_path, constraints)."""
+        runs = self.list_session_runs(session_id)
+        if not runs:
+            return None
+        baseline = next((r for r in runs if int(r.get("iteration", -1)) == 0), runs[0])
+        latest = runs[-1]
+        base_summary = baseline.get("summary") or {}
+        latest_summary = latest.get("summary") or {}
+
+        site_class = str(
+            latest_summary.get("site_class") or base_summary.get("site_class") or "D"
+        )
+        aftershock = bool(
+            latest_summary["aftershock_enabled"]
+            if "aftershock_enabled" in latest_summary
+            else base_summary.get("aftershock_enabled", False)
+        )
+        source_ifc_path = baseline.get("source_ifc_path") or latest.get("source_ifc_path")
+        constraints = {
+            "target_drift_pct": float(base_summary.get("code_limit_drift_pct", 2.0)),
+            "max_base_shear_ratio": None,
+        }
+        return {
+            "session_id": session_id,
+            "building_spec": baseline["building_spec"],
+            "ground_motion_id": latest.get("ground_motion_id")
+            or baseline.get("ground_motion_id"),
+            "site_class": site_class,
+            "aftershock": aftershock,
+            "source_ifc_path": source_ifc_path,
+            "constraints": constraints,
+            "baseline_run": baseline,
+            "latest_run": latest,
+            "runs": runs,
+            "next_iteration": max(int(r.get("iteration", 0)) for r in runs) + 1,
+        }
+
+    def save_portfolio(self, data: dict[str, Any]) -> str:
+        """Persist a municipal portfolio triage result to SQLite; return portfolio_id."""
+        with self._lock:
+            portfolio_id = str(data.get("portfolio_id") or f"port_{uuid4().hex[:10]}")
+            created_at = str(data.get("created_at") or _utc_now_iso())
+            payload = dict(data)
+            payload["portfolio_id"] = portfolio_id
+            payload["created_at"] = created_at
+            ground_motion_id = str(payload.get("ground_motion_id") or "")
+            summary = payload.get("summary") or {}
+            budget_usd = float(summary.get("budget_usd", payload.get("budget_usd", 0.0)))
+
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO portfolios (
+                    portfolio_id, created_at, ground_motion_id, budget_usd, payload_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    portfolio_id,
+                    created_at,
+                    ground_motion_id,
+                    budget_usd,
+                    json.dumps(payload),
+                ),
+            )
+            self._conn.commit()
+            return portfolio_id
+
+    def get_portfolio(self, portfolio_id: str) -> dict[str, Any] | None:
+        """Retrieve a persisted municipal portfolio triage result by portfolio_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM portfolios WHERE portfolio_id = ?",
+                (portfolio_id,),
+            ).fetchone()
+            if row is None or row["payload_json"] is None:
+                return None
+            try:
+                return json.loads(row["payload_json"])
+            except Exception:
+                return None
+
+    def list_portfolios(self, limit: int = 20) -> list[dict[str, Any]]:
+        """List persisted municipal portfolio triage runs ordered by most recent first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT portfolio_id, created_at, ground_motion_id, budget_usd, payload_json "
+                "FROM portfolios ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            results: list[dict[str, Any]] = []
+            for row in rows:
+                try:
+                    payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
+                except Exception:
+                    payload = {}
+                results.append(
+                    {
+                        "portfolio_id": row["portfolio_id"],
+                        "created_at": row["created_at"],
+                        "ground_motion_id": row["ground_motion_id"],
+                        "budget_usd": float(row["budget_usd"] or 0.0),
+                        "objective": payload.get("objective", "lives_and_value"),
+                        "summary": payload.get("summary", {}),
+                    }
+                )
+            return results
 
 
 run_store = RunStore()
