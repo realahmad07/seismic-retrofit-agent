@@ -411,6 +411,50 @@ def export_retrofitted_ifc(
             if not model.get_inverse(old_rep):
                 model.remove(old_rep)
 
+    # 3B. Inject Base Isolators at every base column footprint
+    added_isolators = 0
+    base_iso = getattr(retrofit_plan, "base_isolation", None)
+    if base_iso is not None and base_iso.enabled:
+        iso_height = float(base_iso.isolator_height_m) * inv_scale
+        iso_radius = max(0.25, building_spec.col_size_m * 0.75) * inv_scale
+        base_storey = storeys[0]
+        for ix, x in enumerate(xs):
+            for iy, y in enumerate(ys):
+                isolator = ifcopenshell.api.root.create_entity(
+                    model,
+                    ifc_class="IfcVibrationIsolator",
+                    name=f"SeismicGuard_Isolator_X{ix}_Y{iy}",
+                )
+                isolator.ObjectType = "LEAD_RUBBER_ISOLATOR"
+                prof = model.createIfcCircleProfileDef(
+                    "AREA", f"LRB_{base_iso.bearing_type}", None, iso_radius
+                )
+                pos = model.createIfcAxis2Placement3D(
+                    model.createIfcCartesianPoint((0.0, 0.0, 0.0)),
+                    model.createIfcDirection((0.0, 0.0, 1.0)),
+                    model.createIfcDirection((1.0, 0.0, 0.0)),
+                )
+                solid = model.createIfcExtrudedAreaSolid(
+                    prof, pos, model.createIfcDirection((0.0, 0.0, 1.0)), iso_height
+                )
+                rep = model.createIfcShapeRepresentation(
+                    body_ctx, "Body", "SweptSolid", [solid]
+                )
+                isolator.Representation = model.createIfcProductDefinitionShape(
+                    None, None, [rep]
+                )
+                mat_iso = np.eye(4, dtype=float)
+                mat_iso[0, 3] = x * inv_scale
+                mat_iso[1, 3] = y * inv_scale
+                mat_iso[2, 3] = 0.0
+                ifcopenshell.api.geometry.edit_object_placement(
+                    model, product=isolator, matrix=mat_iso
+                )
+                ifcopenshell.api.spatial.assign_container(
+                    model, relating_structure=base_storey, products=[isolator]
+                )
+                added_isolators += 1
+
     # 4. Attach Pset_SeismicGuardRetrofit summary to IfcBuilding
     if building is not None:
         ret_pset = ifcopenshell.api.pset.add_pset(
@@ -434,6 +478,13 @@ def export_retrofitted_ifc(
                 "BraceCount": int(added_brace_members),
                 "DamperCount": int(added_damper_members),
                 "JacketedStories": jacketed_stories_str,
+                "BaseIsolated": bool(added_isolators > 0),
+                "IsolatorCount": int(added_isolators),
+                "TargetPeriodS": (
+                    float(base_iso.target_period_s)
+                    if (base_iso is not None and base_iso.enabled)
+                    else 0.0
+                ),
             },
         )
 
@@ -449,6 +500,7 @@ def export_retrofitted_ifc(
         "added_brace_members": added_brace_members,
         "added_damper_members": added_damper_members,
         "jacketed_columns": jacketed_columns,
+        "added_isolators": added_isolators,
         "validation_errors": len(logger.statements),
         "file_size_bytes": out_file.stat().st_size,
     }

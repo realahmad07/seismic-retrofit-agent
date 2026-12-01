@@ -29,6 +29,7 @@ from engine.archetypes import (
     list_all_ground_motions,
     register_custom_ground_motion,
 )
+from engine.dxf_exporter import export_retrofit_dxf
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
@@ -43,6 +44,7 @@ from engine.portfolio import (
     solve_municipal_knapsack,
 )
 from engine.schemas import (
+    BaseIsolationSpec,
     BraceSpec,
     BuildingSpec,
     ColumnJacketSpec,
@@ -55,6 +57,7 @@ from engine.seismograph import ensure_sample_at2, parse_seismograph_bytes
 from engine.solver import run_simulation
 from engine.spectrum import compute_response_spectrum
 from engine.vision_twin import analyze_building_photo, ensure_sample_building_photo
+from engine.vv_benchmark import run_vv_benchmark
 
 load_dotenv()
 
@@ -103,6 +106,7 @@ class CustomSimulateRequest(BaseModel):
     braces: list[BraceSpec] = Field(default_factory=list)
     dampers: list[DamperSpec] = Field(default_factory=list)
     jackets: list[ColumnJacketSpec] = Field(default_factory=list)
+    base_isolation: BaseIsolationSpec | None = None
     label: str = "Manual 3D Edit"
     run_red_team: bool = False
     base_run_id: str | None = None
@@ -262,6 +266,7 @@ def _summarize_result(
         "total_cost_usd": res.estimated_retrofit_cost_usd,
         "embodied_carbon_kg_co2e": res.embodied_carbon_kg_co2e,
         "boq": res.boq,
+        "code_audit": res.code_audit,
         "runtime_sec": res.runtime_sec,
     }
     if rationale:
@@ -402,6 +407,12 @@ def api_health() -> dict[str, Any]:
         "gemini_configured": _is_gemini_configured(),
         "db_backend": run_store.db_backend,
     }
+
+
+@app.get("/api/vv-benchmark")
+def api_vv_benchmark() -> dict[str, Any]:
+    """Run OpenSeesPy V&V benchmarks against exact analytical formulas."""
+    return run_vv_benchmark()
 
 
 @app.get("/api/catalog")
@@ -802,6 +813,42 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
 
     # 3. Red-Team 4-scenario stress test on top passing candidate
     candidates = [(c1_run_id, c1_plan, c1_res), (c2_run_id, c2_plan, c2_res)]
+    if req.forbid_story1_braces or req.target_drift_pct <= 1.0:
+        c3_iso = BaseIsolationSpec(enabled=True, target_period_s=2.2)
+        c3_plan = RetrofitPlan(base_isolation=c3_iso)
+        c3_res = run_simulation(
+            building,
+            gm,
+            retrofit_plan=c3_plan,
+            bidirectional=True,
+            excitation_angle_deg=0.0,
+            site_class=req.site_class,
+            aftershock=req.aftershock,
+        )
+        c3_label = "Iteration 3: Lead-Rubber Base Isolation (T=2.2s)"
+        c3_summary = _summarize_result(
+            c3_res,
+            iteration=3,
+            label=c3_label,
+            rationale="Lead-rubber elastomeric base isolation decoupling superstructure from ground shaking while preserving open ground floor.",
+            baseline_drift_pct=base_res.max_drift_pct,
+        )
+        c3_run_id = run_store.save_run(
+            session_id=session_id,
+            iteration=3,
+            label=c3_label,
+            building_spec=building_dict,
+            ground_motion_id=gm.id,
+            braces=[],
+            dampers=[],
+            jackets=[],
+            base_isolation=c3_iso.model_dump(),
+            source_ifc_path=source_ifc_path,
+            boq=c3_res.boq,
+            summary=c3_summary,
+            telemetry=c3_res.telemetry,
+        )
+        candidates.append((c3_run_id, c3_plan, c3_res))
     passing_cands = [c for c in candidates if c[2].passes_code]
     target_id, target_plan, _ = (
         min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd)
@@ -972,6 +1019,65 @@ def api_export_run_ifc(run_id: str) -> FileResponse:
     )
 
 
+@app.get("/api/runs/{run_id}/export-dxf")
+def api_export_run_dxf(run_id: str) -> FileResponse:
+    """Export a retrofitted run as an audited AutoCAD R2010 DXF shop drawing."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+
+    building_spec = BuildingSpec.model_validate(run["building_spec"])
+    plan = RetrofitPlan(
+        braces=[BraceSpec.model_validate(b) for b in run.get("braces", [])],
+        dampers=[DamperSpec.model_validate(d) for d in run.get("dampers", [])],
+        jackets=[ColumnJacketSpec.model_validate(j) for j in run.get("jackets", [])],
+        base_isolation=(
+            BaseIsolationSpec.model_validate(run["base_isolation"])
+            if run.get("base_isolation")
+            else None
+        ),
+    )
+    summary = run.get("summary") or {}
+    sim_result = SimulationResult(
+        archetype_id=building_spec.id or building_spec.name,
+        ground_motion_id=run["ground_motion_id"],
+        converged=bool(summary.get("converged", True)),
+        convergence_recoveries=int(summary.get("convergence_recoveries", 0)),
+        runtime_sec=float(summary.get("runtime_sec", 0.0)),
+        T1_sec=max(1e-4, float(summary.get("T1_sec", 0.5))),
+        max_drift_pct=float(summary.get("max_drift_pct", 0.0)),
+        passes_code=bool(summary.get("passes_code", False)),
+        story_drifts_pct={
+            int(k): float(v) for k, v in (summary.get("story_drifts_pct") or {}).items()
+        },
+        max_ductility_ratio=float(summary.get("max_ductility_ratio", 0.0)),
+        retrofit_steel_mass_kg=float(summary.get("retrofit_steel_mass_kg", 0.0)),
+        estimated_retrofit_cost_usd=float(
+            summary.get("estimated_retrofit_cost_usd", 0.0)
+        ),
+        peak_base_shear_kn=float(summary.get("peak_base_shear_kn", 0.0)),
+        max_torsion_ratio=float(summary.get("max_torsion_ratio", 1.0)),
+        damper_count=int(summary.get("damper_count", 0)),
+        jacket_concrete_m3=float(summary.get("jacket_concrete_m3", 0.0)),
+        embodied_carbon_kg_co2e=float(summary.get("embodied_carbon_kg_co2e", 0.0)),
+        base_isolated=bool(summary.get("base_isolated", False)),
+        isolator_count=int(summary.get("isolator_count", 0)),
+    )
+
+    out_path = EXPORTS_DIR / f"{run_id}_shop_drawing.dxf"
+    export_retrofit_dxf(
+        building_spec=building_spec,
+        retrofit_plan=plan,
+        sim_result=sim_result,
+        output_path=str(out_path),
+    )
+    return FileResponse(
+        path=str(out_path),
+        media_type="application/dxf",
+        filename=f"SeismicGuard_ShopDrawing_{run_id}.dxf",
+    )
+
+
 @app.post("/api/sessions/{session_id}/fragility")
 async def api_session_fragility_compute(
     session_id: str,
@@ -1043,6 +1149,65 @@ def api_session_fragility_get(session_id: str) -> Any:
     return {"available": False}
 
 
+@app.post("/api/sessions/{session_id}/pushover")
+async def api_session_pushover_post(
+    session_id: str,
+    run_id: str | None = Query(default=None),
+    direction: str = Query(default="X", pattern="^(X|Y)$"),
+) -> dict[str, Any]:
+    """Compute ASCE 41 nonlinear static pushover capacity curves (Baseline vs Active Retrofit)."""
+    runs = run_store.list_session_runs(session_id)
+    if not runs:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    baseline_run = next((r for r in runs if int(r.get("iteration", -1)) == 0), None)
+    if baseline_run is None:
+        raise HTTPException(status_code=404, detail="Baseline run not found")
+
+    if run_id:
+        winning_run = run_store.get_run(run_id)
+        if winning_run is None or winning_run.get("session_id") != session_id:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Run '{run_id}' not found in session '{session_id}'.",
+            )
+    else:
+        winning_run = run_store.get_best_passing_run(session_id) or min(
+            runs,
+            key=lambda r: float(
+                (r.get("summary") or {}).get("max_drift_pct", float("inf"))
+            ),
+        )
+
+    building_spec = BuildingSpec(**baseline_run["building_spec"])
+    retrofit_plan = RetrofitPlan(
+        braces=winning_run.get("braces", []),
+        dampers=winning_run.get("dampers", []),
+        jackets=winning_run.get("jackets", []),
+        base_isolation=winning_run.get("base_isolation"),
+    )
+
+    from engine.pushover import run_comparative_pushover
+
+    result = await asyncio.to_thread(
+        run_comparative_pushover,
+        building_spec,
+        retrofit_plan,
+        direction,
+    )
+    run_store.save_session_pushover(session_id, result)
+    return result
+
+
+@app.get("/api/sessions/{session_id}/pushover")
+def api_session_pushover_get(session_id: str) -> Any:
+    """Retrieve persisted ASCE 41 pushover analysis for session_id."""
+    pushover = run_store.get_session_pushover(session_id)
+    if pushover is not None:
+        return JSONResponse(content=pushover)
+    return {"available": False}
+
+
 @app.get("/api/sessions/{session_id}/export-pdf")
 def api_export_session_pdf(
     session_id: str,
@@ -1072,6 +1237,7 @@ def api_export_session_pdf(
         )
 
     fragility_data = run_store.get_session_fragility(session_id)
+    pushover_data = run_store.get_session_pushover(session_id)
 
     out_pdf = EXPORTS_DIR / f"SeismicGuard_BCP2021_Dossier_{session_id}.pdf"
     try:
@@ -1081,6 +1247,7 @@ def api_export_session_pdf(
             baseline_run=baseline_run,
             output_path=str(out_pdf),
             fragility_data=fragility_data,
+            pushover_data=pushover_data,
         )
     except TypeError:
         generate_engineering_dossier_pdf(
@@ -1132,6 +1299,7 @@ async def api_session_simulate_custom(
         braces=req.braces,
         dampers=req.dampers,
         jackets=req.jackets,
+        base_isolation=req.base_isolation,
     )
     res = await asyncio.to_thread(
         run_simulation,
@@ -1167,6 +1335,7 @@ async def api_session_simulate_custom(
     braces_dump = [b.model_dump() for b in req.braces]
     dampers_dump = [d.model_dump() for d in req.dampers]
     jackets_dump = [j.model_dump() for j in req.jackets]
+    iso_dump = req.base_isolation.model_dump() if req.base_isolation else None
     run_id = run_store.save_run(
         session_id=session_id,
         iteration=iteration,
@@ -1176,6 +1345,7 @@ async def api_session_simulate_custom(
         braces=braces_dump,
         dampers=dampers_dump,
         jackets=jackets_dump,
+        base_isolation=iso_dump,
         source_ifc_path=ctx["source_ifc_path"],
         boq=res.boq,
         summary=summary,

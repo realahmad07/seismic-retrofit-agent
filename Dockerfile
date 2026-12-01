@@ -21,7 +21,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Build-time physics & OpenBIM verification
-RUN python -c "import openseespy.opensees as ops; import ifcopenshell; print('Docker physics check OK')"
+RUN python -c "import openseespy.opensees as ops; import ifcopenshell; import ezdxf; print('Docker physics check OK')"
 
 COPY . .
 

@@ -36,6 +36,8 @@ const state = {
   bayHitMeshes: [],
   bayHoverMeshes: [],
   draftPlanGroup: null,
+  pushoverDir: "X",
+  pushoverData: null,
 };
 
 const el = {
@@ -74,6 +76,7 @@ const el = {
   inspStatus: document.getElementById("insp-status"),
   contextLabel: document.getElementById("active-context-label"),
   btnExportIfc: document.getElementById("btn-export-ifc"),
+  btnExportDxf: document.getElementById("btn-export-dxf"),
   btnExportPdf: document.getElementById("btn-export-pdf"),
   badgeSolver: document.getElementById("badge-solver"),
   badgeDb: document.getElementById("badge-db"),
@@ -128,10 +131,22 @@ const el = {
   rtabHyst: document.getElementById("rtab-hyst"),
   rtabSpectrum: document.getElementById("rtab-spectrum"),
   rtabPareto: document.getElementById("rtab-pareto"),
+  rtabPushover: document.getElementById("rtab-pushover"),
   rpanelDrift: document.getElementById("rpanel-drift"),
   rpanelHyst: document.getElementById("rpanel-hyst"),
   rpanelSpectrum: document.getElementById("rpanel-spectrum"),
   rpanelPareto: document.getElementById("rpanel-pareto"),
+  rpanelPushover: document.getElementById("rpanel-pushover"),
+  btnPushoverX: document.getElementById("btn-pushover-x"),
+  btnPushoverY: document.getElementById("btn-pushover-y"),
+  btnRunPushover: document.getElementById("btn-run-pushover"),
+  pushoverStatus: document.getElementById("pushover-status"),
+  pushoverSvgWrap: document.getElementById("pushover-svg-wrap"),
+  poVmax: document.getElementById("po-vmax"),
+  poGain: document.getElementById("po-gain"),
+  poYieldDrift: document.getElementById("po-yield-drift"),
+  poMu: document.getElementById("po-mu"),
+  chkBayIsolator: document.getElementById("chk-bay-isolator"),
   driftLimitLbl: document.getElementById("drift-limit-lbl"),
   driftChart: document.getElementById("drift-chart"),
   redteamStrip: document.getElementById("redteam-strip"),
@@ -183,6 +198,20 @@ const el = {
   dkpiRoi: document.getElementById("dkpi-roi"),
   districtExecRec: document.getElementById("district-exec-rec"),
   districtTriageTbody: document.getElementById("district-triage-tbody"),
+  btnVvBenchmark: document.getElementById("btn-vv-benchmark"),
+  vvModal: document.getElementById("vv-modal"),
+  btnCloseVv: document.getElementById("btn-close-vv"),
+  vvStatusBadge: document.getElementById("vv-status-badge"),
+  vvRuntime: document.getElementById("vv-runtime"),
+  vvChecksTbody: document.getElementById("vv-checks-tbody"),
+  codeAuditCard: document.getElementById("code-audit-card"),
+  auditScwb: document.getElementById("audit-scwb"),
+  auditAxial: document.getElementById("audit-axial"),
+  auditShear: document.getElementById("audit-shear"),
+  auditUplift: document.getElementById("audit-uplift"),
+  auditAisc: document.getElementById("audit-aisc"),
+  auditHash: document.getElementById("audit-hash"),
+  auditNotice: document.getElementById("audit-notice"),
 };
 
 function escapeHtml(str) {
@@ -441,6 +470,37 @@ function positionPrismMesh(mesh, p1, p2, widthX, depthZ) {
   mesh.scale.set(widthX, len, depthZ);
 }
 
+function positionIsolatorGroup(group, p1, p2, collar, topFlange, rubber, botFlange) {
+  const bot = p1.y <= p2.y ? p1 : p2;
+  const top = p1.y <= p2.y ? p2 : p1;
+  const dx = top.x - bot.x;
+  const dy = Math.max(0.25, top.y - bot.y);
+  const dz = top.z - bot.z;
+
+  group.position.copy(bot);
+  const flangeH = Math.min(0.08, dy * 0.16);
+  const rubberH = Math.max(0.1, dy - flangeH * 2);
+  const radius = 0.28;
+
+  if (botFlange) {
+    botFlange.scale.set(radius * 1.18, flangeH, radius * 1.18);
+    botFlange.position.set(0, flangeH * 0.5, 0);
+  }
+  if (rubber) {
+    rubber.scale.set(radius, rubberH, radius);
+    rubber.position.set(dx * 0.5, flangeH + rubberH * 0.5, dz * 0.5);
+  }
+  if (collar) {
+    const collarH = Math.min(0.11, rubberH * 0.45);
+    collar.scale.set(radius * 1.09, collarH, radius * 1.09);
+    collar.position.set(dx * 0.5, dy * 0.5, dz * 0.5);
+  }
+  if (topFlange) {
+    topFlange.scale.set(radius * 1.18, flangeH, radius * 1.18);
+    topFlange.position.set(dx, dy - flangeH * 0.5, dz);
+  }
+}
+
 function positionDamperGroup(group, p1, p2) {
   _dir.subVectors(p2, p1);
   const len = _dir.length();
@@ -509,6 +569,47 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
         group: grp,
         barrel,
         baseColorHex: 0xd97706,
+        memberIdx,
+        i: m.i,
+        j: m.j,
+        meta: m,
+      });
+      continue;
+    }
+
+    if (m.kind === "isolator") {
+      const grp = new THREE.Group();
+      const matRubber = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.78, metalness: 0.12 });
+      const matFlange = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.75 });
+      const matCollar = new THREE.MeshStandardMaterial({
+        color: 0x9333ea,
+        emissive: 0x581c87,
+        emissiveIntensity: 0.25,
+        roughness: 0.4,
+        metalness: 0.35,
+      });
+
+      const botFlange = new THREE.Mesh(UNIT_CYL, matFlange);
+      const topFlange = new THREE.Mesh(UNIT_CYL, matFlange);
+      const rubber = new THREE.Mesh(UNIT_CYL, matRubber);
+      const collar = new THREE.Mesh(UNIT_CYL, matCollar);
+      [botFlange, topFlange, rubber, collar].forEach((mesh) => {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData = { memberMeta: m, memberIdx, baseMat: mesh.material };
+      });
+      grp.add(botFlange, rubber, collar, topFlange);
+      positionIsolatorGroup(grp, toThreeVec(ni, center), toThreeVec(nj, center), collar, topFlange, rubber, botFlange);
+      slot.group.add(grp);
+      slot.pickables.push(rubber, collar, topFlange, botFlange);
+      slot.memberVisuals.push({
+        isDamper: false,
+        isIsolator: true,
+        group: grp,
+        collar,
+        topFlange,
+        rubber,
+        botFlange,
         memberIdx,
         i: m.i,
         j: m.j,
@@ -694,6 +795,7 @@ const _cTemp = new THREE.Color();
 
 function applyStressColorToMember(mv, dcr) {
   const v = THREE.MathUtils.clamp(dcr || 0, 0, 1.5);
+  if (mv.isIsolator) return;
   if (mv.isDamper) {
     const mat = mv.barrel?.material;
     if (!mat) return;
@@ -740,6 +842,7 @@ function applyStressColorToMember(mv, dcr) {
 }
 
 function restoreMemberStaticColor(mv) {
+  if (mv.isIsolator) return;
   if (mv.isDamper) {
     if (mv.barrel?.material) {
       mv.barrel.material.color.setHex(mv.baseColorHex || 0xd97706);
@@ -806,7 +909,8 @@ function applyModalFrameToSlot(slot, modeIdx, tSec) {
     const p1 = interpPos.get(mv.i);
     const p2 = interpPos.get(mv.j);
     if (!p1 || !p2) continue;
-    if (mv.isDamper) {
+    if (mv.isIsolator) return;
+  if (mv.isDamper) {
       positionDamperGroup(mv.group, p1, p2);
     } else {
       positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
@@ -881,7 +985,8 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
     const p1 = interpPos.get(mv.i);
     const p2 = interpPos.get(mv.j);
     if (!p1 || !p2) continue;
-    if (mv.isDamper) positionDamperGroup(mv.group, p1, p2);
+    if (mv.isIsolator) positionIsolatorGroup(mv.group, p1, p2, mv.collar, mv.topFlange, mv.rubber, mv.botFlange);
+    else if (mv.isDamper) positionDamperGroup(mv.group, p1, p2);
     else positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
 
     if (state.stressHeatmap && s0 && mv.memberIdx !== undefined && mv.memberIdx < s0.length) {
@@ -1138,14 +1243,22 @@ function updateMicroBanner(run) {
   const siteClass = s.site_class || (el.selectSiteClass ? el.selectSiteClass.value : "D");
   const isAftershock = s.aftershock_enabled === true;
   const isNonDefaultSoil = siteClass !== "B";
+  const isBaseIsolated = s.base_isolated === true;
 
-  if (isAftershock || isNonDefaultSoil) {
+  if (isAftershock || isNonDefaultSoil || isBaseIsolated) {
     el.kpiMicroBanner.classList.remove("hidden");
     const sa = s.sa_at_T1_g != null ? `${Number(s.sa_at_T1_g).toFixed(2)}g` : "0.38g";
     const resDrift = s.residual_drift_pct != null
       ? `${Number(s.residual_drift_pct).toFixed(2)}%`
       : "0.00%";
-    el.kpiMicroBanner.textContent = `SITE CLASS ${siteClass} | Sa(T1): ${sa} | RESIDUAL DRIFT: ${resDrift}`;
+    const parts = [`SITE CLASS ${siteClass}`, `Sa(T1): ${sa}`, `RESIDUAL DRIFT: ${resDrift}`];
+    if (isBaseIsolated) {
+      const slideMm = s.max_isolator_disp_mm != null
+        ? Number(s.max_isolator_disp_mm).toFixed(1)
+        : (s.isolator_disp_mm != null ? Number(s.isolator_disp_mm).toFixed(1) : "0.0");
+      parts.push(`BASE ISOLATED · SLIDE: ${slideMm} mm`);
+    }
+    el.kpiMicroBanner.textContent = parts.join(" | ");
   } else {
     el.kpiMicroBanner.classList.add("hidden");
   }
@@ -1220,6 +1333,61 @@ function renderParetoAndBoq(run) {
     <div class="boq-row"><span>RC Column Jacketing (${jacketM3.toFixed(2)} m&sup3;)</span><span class="mono-xs">${formatMoney(jacketUsd)}</span></div>
     <div class="boq-row boq-total"><span>Total Cost / CO2e</span><span class="mono-xs">${formatMoney(totalUsd)} · ${carbon.toFixed(0)} kg</span></div>
   `;
+
+  renderCodeAudit(run);
+}
+
+function setAuditBadge(node, ok, label) {
+  if (!node) return;
+  if (ok == null) {
+    node.textContent = "PENDING";
+    node.className = "micro-badge badge-neutral";
+    return;
+  }
+  node.textContent = label;
+  node.className = `micro-badge ${ok ? "badge-pass" : "badge-fail"}`;
+}
+
+function renderCodeAudit(run) {
+  if (!el.codeAuditCard) return;
+  const audit = run?.summary?.code_audit;
+  if (!audit || typeof audit !== "object" || Object.keys(audit).length === 0) {
+    setAuditBadge(el.auditScwb, null);
+    setAuditBadge(el.auditAxial, null);
+    setAuditBadge(el.auditShear, null);
+    setAuditBadge(el.auditUplift, null);
+    setAuditBadge(el.auditAisc, null);
+    if (el.auditHash) el.auditHash.textContent = "--";
+    if (el.auditNotice) {
+      el.auditNotice.textContent = "Run a retrofit candidate to compute code compliance checks.";
+    }
+    return;
+  }
+
+  const scwbRatio = audit.scwb_ratio != null ? Number(audit.scwb_ratio).toFixed(2) : "--";
+  setAuditBadge(el.auditScwb, audit.scwb_ok !== false, `${audit.scwb_ok !== false ? "PASS" : "FAIL"} ${scwbRatio}`);
+
+  const axialRatio = audit.max_axial_ratio != null ? Number(audit.max_axial_ratio).toFixed(2) : "--";
+  setAuditBadge(el.auditAxial, audit.axial_ok !== false, `${audit.axial_ok !== false ? "PASS" : "FAIL"} ${axialRatio}`);
+
+  const shearDcr = audit.max_shear_dcr != null ? Number(audit.max_shear_dcr).toFixed(2) : "--";
+  setAuditBadge(el.auditShear, audit.shear_ok !== false, `${audit.shear_ok !== false ? "PASS" : "FAIL"} ${shearDcr}`);
+
+  const upliftKn = audit.peak_footing_uplift_kn != null ? Number(audit.peak_footing_uplift_kn).toFixed(0) : "--";
+  setAuditBadge(el.auditUplift, audit.uplift_ok !== false, `${audit.uplift_ok !== false ? "PASS" : "FAIL"} ${upliftKn} kN`);
+
+  const aiscLabel = audit.aisc_profile || (audit.aisc_ok !== false ? "PASS" : "FAIL");
+  setAuditBadge(el.auditAisc, audit.aisc_ok !== false, aiscLabel);
+
+  if (el.auditHash) {
+    el.auditHash.textContent = audit.audit_hash ? String(audit.audit_hash).slice(0, 12) : "--";
+  }
+  if (el.auditNotice) {
+    el.auditNotice.textContent =
+      audit.notice ||
+      audit.preliminary_notice ||
+      "PRELIMINARY DESIGN — REQUIRES LICENSED PEC/PE REVIEW";
+  }
 }
 
 // UI Update Helpers
@@ -1376,6 +1544,7 @@ async function selectRun(runId, preserveCamera = true) {
   el.scrubber.disabled = frames.length <= 1;
   el.btnPlay.textContent = state.playing ? "Pause" : "Play";
   el.btnExportIfc.disabled = false;
+  if (el.btnExportDxf) el.btnExportDxf.disabled = false;
   el.btnExportPdf.disabled = !state.activeSessionId;
   updateTimeReadout();
 }
@@ -1950,15 +2119,18 @@ el.btnViewSplit.addEventListener("click", () => {
   [el.rtabHyst, el.rpanelHyst],
   [el.rtabSpectrum, el.rpanelSpectrum],
   [el.rtabPareto, el.rpanelPareto],
+  [el.rtabPushover, el.rpanelPushover],
 ].forEach(([tabBtn, panel]) => {
   if (!tabBtn || !panel) return;
   tabBtn.addEventListener("click", () => {
-    [el.rtabDrift, el.rtabHyst, el.rtabSpectrum, el.rtabPareto].forEach((b) => b?.classList.remove("active"));
-    [el.rpanelDrift, el.rpanelHyst, el.rpanelSpectrum, el.rpanelPareto].forEach((p) => p?.classList.add("hidden"));
+    [el.rtabDrift, el.rtabHyst, el.rtabSpectrum, el.rtabPareto, el.rtabPushover].forEach((b) => b?.classList.remove("active"));
+    [el.rpanelDrift, el.rpanelHyst, el.rpanelSpectrum, el.rpanelPareto, el.rpanelPushover].forEach((p) => p?.classList.add("hidden"));
     tabBtn.classList.add("active");
     panel.classList.remove("hidden");
     if (tabBtn === el.rtabSpectrum) {
       renderSpectrumChart();
+    } else if (tabBtn === el.rtabPushover) {
+      hydratePushoverIfNeeded();
     }
   });
 });
@@ -1968,11 +2140,138 @@ el.btnExportIfc.addEventListener("click", () => {
   window.location.href = `/api/runs/${encodeURIComponent(state.activeRun.run_id)}/export-ifc`;
 });
 
+el.btnExportDxf?.addEventListener("click", () => {
+  if (!state.activeRun?.run_id) return;
+  window.location.href = `/api/runs/${encodeURIComponent(state.activeRun.run_id)}/export-dxf`;
+});
+
 el.btnExportPdf.addEventListener("click", () => {
   if (!state.activeSessionId) return;
   const rid = state.activeRun?.run_id ? `?run_id=${encodeURIComponent(state.activeRun.run_id)}` : "";
   window.location.href = `/api/sessions/${encodeURIComponent(state.activeSessionId)}/export-pdf${rid}`;
 });
+
+function setPushoverDir(dir) {
+  state.pushoverDir = dir === "Y" ? "Y" : "X";
+  el.btnPushoverX?.classList.toggle("active", state.pushoverDir === "X");
+  el.btnPushoverY?.classList.toggle("active", state.pushoverDir === "Y");
+  if (state.pushoverData) {
+    renderPushoverChart(state.pushoverData);
+  }
+}
+
+el.btnPushoverX?.addEventListener("click", () => setPushoverDir("X"));
+el.btnPushoverY?.addEventListener("click", () => setPushoverDir("Y"));
+el.btnRunPushover?.addEventListener("click", () => runPushoverAnalysis());
+
+async function hydratePushoverIfNeeded() {
+  if (!state.activeSessionId) return;
+  try {
+    const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/pushover`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (data && (data.baseline || data.retrofit || data.curves)) {
+      state.pushoverData = data;
+      renderPushoverChart(data);
+    }
+  } catch (err) {
+    console.warn("Pushover hydrate failed:", err);
+  }
+}
+
+async function runPushoverAnalysis() {
+  if (!state.activeSessionId || !state.activeRun?.run_id) {
+    if (el.pushoverStatus) el.pushoverStatus.textContent = "Run a simulation first.";
+    return;
+  }
+  const rid = state.activeRun.run_id;
+  const dir = state.pushoverDir || "X";
+  if (el.btnRunPushover) el.btnRunPushover.disabled = true;
+  if (el.pushoverStatus) el.pushoverStatus.textContent = `Running ${dir}-dir pushover...`;
+  try {
+    const resp = await fetch(
+      `/api/sessions/${encodeURIComponent(state.activeSessionId)}/pushover?run_id=${encodeURIComponent(rid)}&direction=${encodeURIComponent(dir)}`,
+      { method: "POST" }
+    );
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (el.pushoverStatus) el.pushoverStatus.textContent = data.detail || "Pushover failed.";
+      return;
+    }
+    state.pushoverData = data;
+    renderPushoverChart(data);
+    if (el.pushoverStatus) el.pushoverStatus.textContent = `Pushover (${dir}) complete.`;
+  } catch (err) {
+    if (el.pushoverStatus) el.pushoverStatus.textContent = "Pushover request error.";
+  } finally {
+    if (el.btnRunPushover) el.btnRunPushover.disabled = false;
+  }
+}
+
+function renderPushoverChart(data) {
+  if (!el.pushoverSvgWrap) return;
+  const basePts = data?.baseline?.curve || data?.curves?.baseline || [];
+  const retPts = data?.retrofit?.curve || data?.curves?.retrofit || [];
+  const allPts = [...basePts, ...retPts];
+  if (!allPts.length) {
+    el.pushoverSvgWrap.innerHTML = `<div class="empty-hint">Click Run Pushover to compute capacity curve.</div>`;
+    return;
+  }
+
+  const maxDrift = Math.max(4.5, ...allPts.map((p) => Number(p.drift_pct ?? p.roof_drift_pct ?? 0)));
+  const maxShear = Math.max(100, ...allPts.map((p) => Number(p.base_shear_kn ?? p.shear_kn ?? 0))) * 1.12;
+  const W = 420, H = 210, padL = 46, padR = 16, padT = 16, padB = 28;
+  const pw = W - padL - padR;
+  const ph = H - padT - padB;
+  const sx = (d) => padL + (d / maxDrift) * pw;
+  const sy = (v) => padT + ph - (v / maxShear) * ph;
+
+  const toPath = (pts) =>
+    pts
+      .map((p, idx) => {
+        const d = Number(p.drift_pct ?? p.roof_drift_pct ?? 0);
+        const v = Number(p.base_shear_kn ?? p.shear_kn ?? 0);
+        return `${idx === 0 ? "M" : "L"}${sx(d).toFixed(1)},${sy(v).toFixed(1)}`;
+      })
+      .join(" ");
+
+  const thresholds = [
+    { label: "IO 1.0%", val: 1.0, color: "#16A34A" },
+    { label: "LS 2.0%", val: 2.0, color: "#D97706" },
+    { label: "CP 4.0%", val: 4.0, color: "#DC2626" },
+  ];
+
+  const threshLines = thresholds
+    .filter((t) => t.val <= maxDrift)
+    .map(
+      (t) =>
+        `<line x1="${sx(t.val).toFixed(1)}" y1="${padT}" x2="${sx(t.val).toFixed(1)}" y2="${padT + ph}" stroke="${t.color}" stroke-width="1" stroke-dasharray="3 3" />` +
+        `<text x="${(sx(t.val) + 2).toFixed(1)}" y="${padT + 10}" fill="${t.color}" font-size="9" font-family="monospace">${t.label}</text>`
+    )
+    .join("");
+
+  el.pushoverSvgWrap.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" class="chart-svg">
+      <line x1="${padL}" y1="${padT + ph}" x2="${padL + pw}" y2="${padT + ph}" stroke="#CBD5E1" stroke-width="1" />
+      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#CBD5E1" stroke-width="1" />
+      ${threshLines}
+      ${basePts.length ? `<path d="${toPath(basePts)}" fill="none" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3" />` : ""}
+      ${retPts.length ? `<path d="${toPath(retPts)}" fill="none" stroke="#1D4ED8" stroke-width="2.2" />` : ""}
+      <text x="${padL + pw / 2}" y="${H - 4}" text-anchor="middle" fill="#64748B" font-size="10">Roof Drift (%)</text>
+      <text x="12" y="${padT + ph / 2}" text-anchor="middle" fill="#64748B" font-size="10" transform="rotate(-90 12 ${padT + ph / 2})">Base Shear (kN)</text>
+    </svg>
+  `;
+
+  const ret = data?.retrofit || data?.metrics || {};
+  const base = data?.baseline || {};
+  if (el.poVmax) el.poVmax.textContent = ret.vmax_kn != null ? `${Number(ret.vmax_kn).toFixed(0)} kN` : "—";
+  if (el.poGain) {
+    const gain = ret.strength_gain_pct ?? (ret.vmax_kn && base.vmax_kn ? ((ret.vmax_kn - base.vmax_kn) / base.vmax_kn) * 100 : null);
+    el.poGain.textContent = gain != null ? `${gain >= 0 ? "+" : ""}${Number(gain).toFixed(1)}%` : "—";
+  }
+  if (el.poYieldDrift) el.poYieldDrift.textContent = ret.yield_drift_pct != null ? `${Number(ret.yield_drift_pct).toFixed(2)}%` : "—";
+  if (el.poMu) el.poMu.textContent = ret.ductility_mu != null ? `${Number(ret.ductility_mu).toFixed(2)}` : "—";
+}
 
 el.btnTarget20.addEventListener("click", () => {
   state.targetDriftPct = 2.0;
@@ -2734,7 +3033,18 @@ document.querySelectorAll(".bay-tool-btn").forEach((btn) => {
 
 el.btnBayReset?.addEventListener("click", () => {
   state.draftPlan = clonePlan(state.activeRun?.plan);
+  if (el.chkBayIsolator) {
+    el.chkBayIsolator.checked = Boolean(state.draftPlan?.base_isolation?.enabled);
+  }
   renderDraftPlanInViewport();
+  updateBayDraftReadout();
+});
+
+el.chkBayIsolator?.addEventListener("change", () => {
+  if (!state.draftPlan) state.draftPlan = clonePlan(state.activeRun?.plan);
+  state.draftPlan.base_isolation = el.chkBayIsolator.checked
+    ? { enabled: true, target_period_s: 2.2 }
+    : null;
   updateBayDraftReadout();
 });
 
@@ -2756,6 +3066,7 @@ el.btnBayRerun?.addEventListener("click", async () => {
         braces: plan.braces,
         dampers: plan.dampers,
         jackets: plan.jackets,
+        base_isolation: plan.base_isolation || null,
         label: "Manual 3D Edit",
         run_red_team: Boolean(el.chkBayRedteam?.checked),
         base_run_id: state.activeRun?.run_id || null,
@@ -3249,6 +3560,65 @@ el.btnExportDistrictPdf?.addEventListener("click", () => {
   }
   window.location.href = `/api/portfolio/${encodeURIComponent(portfolioId)}/export-pdf?currency=${encodeURIComponent(state.currency)}`;
 });
+
+if (el.btnVvBenchmark && el.vvModal) {
+  el.btnVvBenchmark.addEventListener("click", async () => {
+    el.vvModal.classList.remove("hidden");
+    if (el.vvStatusBadge) {
+      el.vvStatusBadge.textContent = "RUNNING";
+      el.vvStatusBadge.className = "micro-badge badge-neutral";
+    }
+    if (el.vvRuntime) el.vvRuntime.textContent = "-- ms";
+    if (el.vvChecksTbody) {
+      el.vvChecksTbody.innerHTML = `<tr><td colspan="5" class="district-empty-cell">Running OpenSeesPy analytical benchmarks...</td></tr>`;
+    }
+    try {
+      const resp = await fetch("/api/vv-benchmark");
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const verified = data.verified === true;
+      if (el.vvStatusBadge) {
+        el.vvStatusBadge.textContent = verified ? "VERIFIED" : "FAILED";
+        el.vvStatusBadge.className = `micro-badge ${verified ? "badge-pass" : "badge-fail"}`;
+      }
+      if (el.vvRuntime) {
+        el.vvRuntime.textContent = data.runtime_ms != null ? `${Number(data.runtime_ms).toFixed(1)} ms` : "-- ms";
+      }
+      const checks = Array.isArray(data.checks) ? data.checks : [];
+      if (el.vvChecksTbody) {
+        el.vvChecksTbody.innerHTML = checks.length
+          ? checks
+              .map((c) => {
+                const ok = c.passed === true;
+                const errPct = c.error_pct != null ? `${Number(c.error_pct).toFixed(4)}%` : "--";
+                return `<tr>
+                  <td>${escapeHtml(c.name)}</td>
+                  <td class="mono-xs tabular-nums">${escapeHtml(c.analytical)}</td>
+                  <td class="mono-xs tabular-nums">${escapeHtml(c.opensees)}</td>
+                  <td class="mono-xs tabular-nums">${errPct}</td>
+                  <td><span class="micro-badge ${ok ? "badge-pass" : "badge-fail"}">${ok ? "PASS" : "FAIL"}</span></td>
+                </tr>`;
+              })
+              .join("")
+          : `<tr><td colspan="5" class="district-empty-cell">No benchmark checks returned.</td></tr>`;
+      }
+    } catch (err) {
+      if (el.vvStatusBadge) {
+        el.vvStatusBadge.textContent = "ERROR";
+        el.vvStatusBadge.className = "micro-badge badge-fail";
+      }
+      if (el.vvChecksTbody) {
+        el.vvChecksTbody.innerHTML = `<tr><td colspan="5" class="district-empty-cell">${escapeHtml(err.message || String(err))}</td></tr>`;
+      }
+    }
+  });
+}
+
+if (el.btnCloseVv && el.vvModal) {
+  el.btnCloseVv.addEventListener("click", () => {
+    el.vvModal.classList.add("hidden");
+  });
+}
 
 async function init() {
   updateSliderFill(el.scrubber);

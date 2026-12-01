@@ -58,6 +58,7 @@
       <div class="bay-check-group">
         <label class="bay-check-lbl"><input id="chk-bay-mirror" type="checkbox" checked /> Symmetry Mirror</label>
         <label class="bay-check-lbl"><input id="chk-bay-redteam" type="checkbox" /> Run Red-Team</label>
+        <label class="checkbox-row" style="margin:0;"><input id="chk-bay-isolator" type="checkbox" /><span>Lead-Rubber Base Isolation (T=2.2s)</span></label>
       </div>
     </div>
     <div class="bay-sandbox-row bay-sandbox-footer">
@@ -123,7 +124,9 @@
         <button id="btn-curr-pkr" class="seg-btn" type="button">PKR</button>
       </div>
       <button id="btn-export-ifc" class="btn-header" type="button" disabled>Export IFC4</button>
+      <button id="btn-export-dxf" class="btn-header" type="button" disabled>Export DXF</button>
       <button id="btn-export-pdf" class="btn-header" type="button" disabled>PDF Dossier</button>
+      <button id="btn-vv-benchmark" class="btn-header" type="button" title="Run OpenSeesPy Analytical V&amp;V Benchmark">V&amp;V</button>
       <span id="badge-solver" class="micro-badge badge-neutral">OPENSEES</span>
       <span id="status-pill" class="micro-badge badge-neutral">READY</span>
     </div>
@@ -282,11 +285,12 @@
       <div id="kpi-micro-banner" class="kpi-micro-banner hidden"></div>
     </div>
 
-    <!-- 4-Tab Pro Telemetry Switcher -->
+    <!-- 5-Tab Pro Telemetry Switcher -->
     <div class="right-tabs">
       <button id="rtab-drift" class="right-tab active" type="button">Drift &amp; Trace</button>
       <button id="rtab-hyst" class="right-tab" type="button">Hysteresis</button>
       <button id="rtab-spectrum" class="right-tab" type="button">Spectrum &amp; IDA</button>
+      <button id="rtab-pushover" class="right-tab" type="button">Pushover</button>
       <button id="rtab-pareto" class="right-tab" type="button">Pareto &amp; BOQ</button>
     </div>
 
@@ -334,6 +338,7 @@
           <button class="copilot-chip" type="button" data-prompt="Keep the ground floor open by removing Story 1 braces, jacket Story 1 columns, and add Story 2 chevron dampers">Open Ground Floor</button>
           <button class="copilot-chip" type="button" data-prompt="Add symmetric Story 2 chevron dampers">Add S2 Dampers</button>
           <button class="copilot-chip" type="button" data-prompt="Run a red team stress test on this design">Red-Team Audit</button>
+          <button class="copilot-chip" type="button" data-prompt="Add lead-rubber base isolation and keep the ground floor open">Base Isolate</button>
         </div>
         <div class="copilot-input-row">
           <input id="inp-copilot" class="hud-input" type="text" placeholder="Ask Copilot to modify braces, dampers, budget..." />
@@ -403,7 +408,46 @@
       </div>
     </div>
 
-    <!-- Tab 3: Interactive Pareto Frontier + Itemized BOQ -->
+    <!-- Tab 4: ASCE 41 Nonlinear Static Pushover -->
+    <div id="rpanel-pushover" class="right-tab-panel hidden">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">NONLINEAR STATIC PUSHOVER</span>
+          <span class="micro-badge badge-neutral">ASCE 41</span>
+        </div>
+        <div class="pushover-controls">
+          <div class="segmented segmented-inline pushover-dir-seg" role="tablist" aria-label="Pushover Direction">
+            <button id="btn-pushover-x" class="seg-btn active" type="button">X-Axis</button>
+            <button id="btn-pushover-y" class="seg-btn" type="button">Y-Axis</button>
+          </div>
+          <button id="btn-run-pushover" class="btn btn-primary btn-compact" type="button">Run ASCE 41 Pushover</button>
+        </div>
+        <div id="pushover-status" class="mono-xs muted fragility-status-box">Ready to compute baseline vs. retrofit capacity curve.</div>
+        <div id="pushover-svg-wrap" class="chart-box" style="margin-top: 8px;">
+          <div class="empty-hint">Run pushover analysis to render capacity curve.</div>
+        </div>
+        <div class="pushover-strip">
+          <div class="roi-cell">
+            <div class="metric-k">V_MAX</div>
+            <div id="po-vmax" class="metric-v mono">—</div>
+          </div>
+          <div class="roi-cell">
+            <div class="metric-k">CAP GAIN</div>
+            <div id="po-gain" class="metric-v mono">—</div>
+          </div>
+          <div class="roi-cell">
+            <div class="metric-k">YIELD DRIFT</div>
+            <div id="po-yield-drift" class="metric-v mono">—</div>
+          </div>
+          <div class="roi-cell">
+            <div class="metric-k">DUCTILITY &mu;</div>
+            <div id="po-mu" class="metric-v mono">—</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 5: Interactive Pareto Frontier + Itemized BOQ -->
     <div id="rpanel-pareto" class="right-tab-panel hidden">
       <div class="rail-section">
         <div class="section-header">
@@ -418,6 +462,40 @@
         <span class="section-label">BILL OF QUANTITIES (BOQ)</span>
         <div id="boq-table" class="boq-table">
           <div class="empty-hint">Select a retrofit run to inspect itemized BOQ.</div>
+        </div>
+      </div>
+      <div class="rail-section">
+        <div id="code-audit-card" class="audit-card">
+          <div class="section-header">
+            <span class="section-label">ACI 318 &amp; FOUNDATION AUDIT</span>
+          </div>
+          <div class="audit-grid">
+            <div class="audit-row">
+              <span class="audit-label">SCWB (&Sigma;M<sub>nc</sub>/&Sigma;M<sub>nb</sub> &ge; 1.2)</span>
+              <span id="audit-scwb" class="micro-badge badge-neutral">PENDING</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-label">Axial Demand Ratio (P<sub>u</sub>/P<sub>n</sub>)</span>
+              <span id="audit-axial" class="micro-badge badge-neutral">PENDING</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-label">Shear Capacity (V<sub>u</sub>/&phi;V<sub>n</sub>)</span>
+              <span id="audit-shear" class="micro-badge badge-neutral">PENDING</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-label">Footing Uplift / Bearing</span>
+              <span id="audit-uplift" class="micro-badge badge-neutral">PENDING</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-label">AISC 360 Steel Check</span>
+              <span id="audit-aisc" class="micro-badge badge-neutral">PENDING</span>
+            </div>
+            <div class="audit-row">
+              <span class="audit-label">Audit Hash</span>
+              <span id="audit-hash" class="mono-xs muted">--</span>
+            </div>
+          </div>
+          <div id="audit-notice" class="audit-notice mono-xs muted">Run a retrofit candidate to compute code compliance checks.</div>
         </div>
       </div>
     </div>
@@ -563,6 +641,38 @@
       </div>
     </div>
   </section>
+
+  <!-- OpenSeesPy Analytical V&V Benchmark Modal -->
+  <div id="vv-modal" class="vv-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="vv-modal-title">
+    <div class="vv-modal-shell hud-panel">
+      <div class="vv-modal-header">
+        <div class="vv-modal-title-wrap">
+          <span id="vv-modal-title" class="section-label" style="margin:0;">OPENSEESPY ANALYTICAL V&amp;V BENCHMARK</span>
+          <span id="vv-status-badge" class="micro-badge badge-neutral">IDLE</span>
+          <span id="vv-runtime" class="mono-xs muted tabular-nums">-- ms</span>
+        </div>
+        <button id="btn-close-vv" class="btn-header" type="button" aria-label="Close V&amp;V Benchmark">Close</button>
+      </div>
+      <div class="vv-modal-body custom-scroll">
+        <table class="vv-table">
+          <thead>
+            <tr>
+              <th>Benchmark Check</th>
+              <th>Analytical</th>
+              <th>OpenSeesPy</th>
+              <th>Error %</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="vv-checks-tbody">
+            <tr>
+              <td colspan="5" class="district-empty-cell">Click <strong>V&amp;V</strong> in the header to run analytical verification benchmarks.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/static/app.js"></script>
 </body>

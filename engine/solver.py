@@ -11,8 +11,10 @@ import numpy as np
 import openseespy.opensees as ops
 
 from engine.archetypes import generate_ground_motion
+from engine.code_audit import compute_code_audit
 from engine.spectrum import compute_response_spectrum, interpolate_sa
 from engine.schemas import (
+    BaseIsolationSpec,
     BraceSpec,
     BuildingSpec,
     ColumnJacketSpec,
@@ -32,6 +34,9 @@ DAMPER_CARBON_KG_PER_UNIT = 420.0
 JACKET_COST_USD_PER_M3 = 680.0
 JACKET_CARBON_KG_PER_M3 = 360.0
 
+ISOLATOR_COST_USD_PER_UNIT = 2450.0
+ISOLATOR_CARBON_KG_PER_UNIT = 310.0
+
 BRACE_FY_KPA = 345e3
 BRACE_E_KPA = 200e6
 REBAR_E_KPA = 200e6
@@ -45,7 +50,7 @@ class _MemberRecord:
     ele_tag: int
     i_id: str
     j_id: str
-    kind: Literal["column", "beam", "brace", "damper"]
+    kind: Literal["column", "beam", "brace", "damper", "isolator"]
     story: int
     section_label: str = ""
     section_w_m: float | None = None
@@ -474,6 +479,7 @@ def run_simulation(
     *,
     dampers: Sequence[DamperSpec] | None = None,
     jackets: Sequence[ColumnJacketSpec] | None = None,
+    base_isolation: BaseIsolationSpec | None = None,
     retrofit_plan: RetrofitPlan | None = None,
     excitation_angle_deg: float = 0.0,
     bidirectional: bool = True,
@@ -494,6 +500,13 @@ def run_simulation(
         dampers_list.extend(retrofit_plan.dampers)
         jackets_list.extend(retrofit_plan.jackets)
 
+    active_isolation = (
+        base_isolation
+        if base_isolation is not None
+        else (retrofit_plan.base_isolation if retrofit_plan is not None else None)
+    )
+    is_isolated = bool(active_isolation is not None and active_isolation.enabled)
+
     jackets_by_story: dict[int, ColumnJacketSpec] = {j.story: j for j in jackets_list}
 
     xs = [0.0]
@@ -502,7 +515,7 @@ def run_simulation(
     ys = [0.0]
     for dy in building.y_bays:
         ys.append(ys[-1] + dy)
-    zs = [0.0]
+    zs = [active_isolation.isolator_height_m if is_isolated else 0.0]
     for dz in building.story_heights:
         zs.append(zs[-1] + dz)
 
@@ -512,10 +525,30 @@ def run_simulation(
 
     # Create primary structural grid nodes
     node_lookup: dict[tuple[int, int, int], int] = {}
+    foundation_nodes: dict[tuple[int, int], int] = {}
+    base_node_tags: list[int] = []
     static_nodes: list[dict[str, Any]] = []
     story_nodes: dict[int, list[int]] = {s: [] for s in range(nz)}
 
     node_tag = 1
+    if is_isolated:
+        for iy, y in enumerate(ys):
+            for ix, x in enumerate(xs):
+                ops.node(node_tag, x, y, 0.0)
+                ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+                foundation_nodes[(ix, iy)] = node_tag
+                base_node_tags.append(node_tag)
+                static_nodes.append(
+                    {
+                        "id": f"n{node_tag}",
+                        "x": round(float(x), 4),
+                        "y": round(float(y), 4),
+                        "z": 0.0,
+                        "story": 0,
+                    }
+                )
+                node_tag += 1
+
     for iz, z in enumerate(zs):
         for iy, y in enumerate(ys):
             for ix, x in enumerate(xs):
@@ -531,8 +564,12 @@ def run_simulation(
                         "story": iz,
                     }
                 )
-                if iz == 0:
+                if iz == 0 and not is_isolated:
                     ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+                    base_node_tags.append(node_tag)
+                elif iz == 0 and is_isolated:
+                    m_iso = 0.25 * building.floor_mass_per_node_t
+                    ops.mass(node_tag, m_iso, m_iso, m_iso * 1e-3, 1e-6, 1e-6, 1e-6)
                 else:
                     m = building.floor_mass_per_node_t
                     ops.mass(node_tag, m, m, m * 1e-3, 1e-6, 1e-6, 1e-6)
@@ -593,10 +630,11 @@ def run_simulation(
         )
         node_tag += 1
 
-    # Rigid floor diaphragm coupling at each upper story
+    # Rigid floor diaphragm coupling at each upper story (and isolator-top mat if isolated)
     center_ix = (nx - 1) // 2
     center_iy = (ny - 1) // 2
-    for s in range(1, nz):
+    diaphragm_start = 0 if is_isolated else 1
+    for s in range(diaphragm_start, nz):
         master_tag = node_lookup[(center_ix, center_iy, s)]
         slaves = [t for t in story_nodes[s] if t != master_tag]
         if slaves:
@@ -875,6 +913,88 @@ def run_simulation(
     )
     members.extend(damper_records)
 
+    isolator_count = 0
+    isolator_cost_usd = 0.0
+    isolator_carbon_kg = 0.0
+    if is_isolated and active_isolation is not None:
+        iso_ele_tag = ele_tag + 2000
+        # Rigid base-mat tie beams between isolator-top nodes (iz = 0)
+        for iy in range(ny):
+            for ix in range(nx - 1):
+                ni = node_lookup[(ix, iy, 0)]
+                nj = node_lookup[(ix + 1, iy, 0)]
+                ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
+                iso_ele_tag += 1
+        for iy in range(ny - 1):
+            for ix in range(nx):
+                ni = node_lookup[(ix, iy, 0)]
+                nj = node_lookup[(ix, iy + 1, 0)]
+                ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
+                iso_ele_tag += 1
+
+        n_grid = nx * ny
+        m_total = n_stories * n_grid * building.floor_mass_per_node_t
+        w_total = m_total * 9.81
+        k_d_total = m_total * ((2.0 * math.pi / active_isolation.target_period_s) ** 2)
+        k_d = k_d_total / n_grid
+        b_iso = active_isolation.post_yield_stiffness_ratio
+        k_1 = k_d / b_iso
+        q_d = active_isolation.yield_strength_ratio * w_total / n_grid
+        k_v = max(5e5, 500.0 * k_d)
+
+        ops.uniaxialMaterial("Elastic", 9800, k_v)
+        ops.uniaxialMaterial("Steel01", 9801, q_d, k_1, b_iso)
+        ops.uniaxialMaterial("Elastic", 9802, 1.0e6)
+
+        iso_label = f"LRB Isolator (T={active_isolation.target_period_s:.1f}s, Qd={q_d:.0f}kN)"
+        for iy in range(ny):
+            for ix in range(nx):
+                base_tag = foundation_nodes[(ix, iy)]
+                iso_top_tag = node_lookup[(ix, iy, 0)]
+                ops.element(
+                    "twoNodeLink",
+                    iso_ele_tag,
+                    base_tag,
+                    iso_top_tag,
+                    "-mat",
+                    9800,
+                    9801,
+                    9801,
+                    9802,
+                    9802,
+                    9802,
+                    "-dir",
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6,
+                    "-orient",
+                    0,
+                    0,
+                    1,
+                    1,
+                    0,
+                    0,
+                )
+                members.append(
+                    _MemberRecord(
+                        elem_id=f"iso_{ix}_{iy}",
+                        ele_tag=iso_ele_tag,
+                        i_id=f"n{base_tag}",
+                        j_id=f"n{iso_top_tag}",
+                        kind="isolator",
+                        story=0,
+                        section_label=iso_label,
+                    )
+                )
+                iso_ele_tag += 1
+                isolator_count += 1
+
+        isolator_cost_usd = isolator_count * ISOLATOR_COST_USD_PER_UNIT
+        isolator_carbon_kg = isolator_count * ISOLATOR_CARBON_KG_PER_UNIT
+
     # Static gravity analysis
     ops.timeSeries("Constant", 10)
     ops.pattern("Plain", 10, 10)
@@ -1000,11 +1120,12 @@ def run_simulation(
     story_drifts_y_pct: dict[int, float] = {s: 0.0 for s in range(1, n_stories + 1)}
     max_torsion_ratio = 1.0
     peak_base_shear_kn = 0.0
+    peak_footing_uplift_kn = 0.0
+    peak_isolator_disp_mm = 0.0
     mainshock_max_drift_pct = 0.0
     residual_drift_pct = 0.0
     aftershock_max_drift_pct = 0.0
 
-    base_node_tags = story_nodes[0]
     node_coords = {n["id"]: (n["x"], n["y"], n["z"]) for n in static_nodes}
     prev_damper_dl: dict[int, float] = {}
     prev_frame_t = 0.0
@@ -1057,11 +1178,18 @@ def run_simulation(
         else:
             phase = "aftershock"
 
+        s_disp_start = 0 if is_isolated else 1
         corner_disp = {
             (ix, iy, s): ops.nodeDisp(node_lookup[(ix, iy, s)])
-            for s in range(1, n_stories + 1)
+            for s in range(s_disp_start, n_stories + 1)
             for ix, iy in corner_grid
         }
+        if is_isolated:
+            for ix, iy in corner_grid:
+                d_iso = corner_disp[(ix, iy, 0)]
+                iso_disp_mm = math.hypot(d_iso[0], d_iso[1]) * 1000.0
+                if iso_disp_mm > peak_isolator_disp_mm:
+                    peak_isolator_disp_mm = iso_disp_mm
         step_max_drift_pct = 0.0
         step_story_drift_pct: dict[int, float] = {}
         for s in range(1, n_stories + 1):
@@ -1070,7 +1198,7 @@ def run_simulation(
             dy_vals: list[float] = []
             for ix, iy in corner_grid:
                 d_top = corner_disp[(ix, iy, s)]
-                if s == 1:
+                if s == 1 and not is_isolated:
                     dx, dy = abs(d_top[0]), abs(d_top[1])
                 else:
                     d_bot = corner_disp[(ix, iy, s - 1)]
@@ -1113,6 +1241,8 @@ def run_simulation(
         # Evaluate member end demands / yielding every 2 steps (0.04s) and on final step
         if step_idx % 2 == 0 or step_idx == n_steps - 1:
             for rec_m in members:
+                if rec_m.kind == "isolator":
+                    continue
                 if rec_m.kind in ("brace", "damper"):
                     def_val = ops.eleResponse(rec_m.ele_tag, "basicDeformation")
                     if not def_val:
@@ -1133,6 +1263,13 @@ def run_simulation(
             ops.reactions()
             fx_sum = sum(float(ops.nodeReaction(bn, 1)) for bn in base_node_tags)
             fy_sum = sum(float(ops.nodeReaction(bn, 2)) for bn in base_node_tags)
+            for bn in base_node_tags:
+                rz_kn = float(ops.nodeReaction(bn, 3))
+                if rz_kn < 0.0:
+                    # Downward reaction on base node means upward tension/uplift on footing
+                    uplift_kn = abs(rz_kn)
+                    if uplift_kn > peak_footing_uplift_kn:
+                        peak_footing_uplift_kn = uplift_kn
             shear_mag = math.hypot(fx_sum, fy_sum)
             if shear_mag > peak_base_shear_kn:
                 peak_base_shear_kn = shear_mag
@@ -1146,7 +1283,12 @@ def run_simulation(
                 dt_frame = max(t_cur - prev_frame_t, dt)
                 frame_stress: list[float] = []
                 for rec_m in members:
-                    if rec_m.kind == "column":
+                    if rec_m.kind == "isolator":
+                        di = disp_map[rec_m.i_id]
+                        dj = disp_map[rec_m.j_id]
+                        iso_stress = math.hypot(dj[0] - di[0], dj[1] - di[1]) / 0.30
+                        frame_stress.append(round(min(1.5, max(0.0, iso_stress)), 3))
+                    elif rec_m.kind == "column":
                         h_s = building.story_heights[rec_m.story - 1]
                         di = disp_map[rec_m.i_id]
                         dj = disp_map[rec_m.j_id]
@@ -1279,8 +1421,8 @@ def run_simulation(
     steel_carbon_kg = steel_mass_kg * STEEL_CARBON_KG_PER_KG
     jacket_cost_usd = jacket_concrete_m3 * JACKET_COST_USD_PER_M3
     jacket_carbon_kg = jacket_concrete_m3 * JACKET_CARBON_KG_PER_M3
-    total_cost_usd = steel_cost_usd + damper_cost_usd + jacket_cost_usd
-    total_carbon_kg = steel_carbon_kg + damper_carbon_kg + jacket_carbon_kg
+    total_cost_usd = steel_cost_usd + damper_cost_usd + jacket_cost_usd + isolator_cost_usd
+    total_carbon_kg = steel_carbon_kg + damper_carbon_kg + jacket_carbon_kg + isolator_carbon_kg
 
     boq = {
         "steel_kg": round(steel_mass_kg, 2),
@@ -1289,11 +1431,27 @@ def run_simulation(
         "damper_cost_usd": round(damper_cost_usd, 2),
         "jacket_concrete_m3": round(jacket_concrete_m3, 3),
         "jacket_cost_usd": round(jacket_cost_usd, 2),
+        "isolator_units": isolator_count,
+        "isolator_cost_usd": round(isolator_cost_usd, 2),
         "total_cost_usd": round(total_cost_usd, 2),
         "embodied_carbon_kg_co2e": round(total_carbon_kg, 2),
     }
 
+    if is_isolated and active_isolation is not None:
+        t1_sec = max(t1_sec, active_isolation.target_period_s)
+
     runtime_sec = round(time.perf_counter() - t_start, 3)
+
+    code_audit = compute_code_audit(
+        building=building,
+        braces=braces,
+        jackets=jackets,
+        base_isolation=active_isolation,
+        peak_base_shear_kn=peak_base_shear_kn,
+        peak_footing_uplift_kn=peak_footing_uplift_kn,
+        max_drift_pct=max_drift_pct,
+        record_members=members,
+    )
 
     return SimulationResult(
         archetype_id=building.id or building.name,
@@ -1330,6 +1488,10 @@ def run_simulation(
         response_spectrum=response_spectrum,
         modal_periods_s=modal_periods_s,
         modal_summary=modal_summary,
+        base_isolated=is_isolated,
+        isolator_count=isolator_count,
+        peak_isolator_disp_mm=round(peak_isolator_disp_mm, 2),
+        code_audit=code_audit,
         telemetry={
             "nodes": static_nodes,
             "members": static_members,

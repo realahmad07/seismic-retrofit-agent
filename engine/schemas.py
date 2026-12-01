@@ -66,6 +66,9 @@ class BraceSpec(BaseModel):
     area_cm2: float = Field(
         default=25.0, gt=0.0, description="Cross-sectional area per brace member (cm^2)"
     )
+    aisc_section: str | None = Field(
+        default=None, description="Matched AISC steel profile name (e.g. 'HSS 125x125x8')"
+    )
 
 
 class DamperSpec(BaseModel):
@@ -124,6 +127,17 @@ class ColumnJacketSpec(BaseModel):
     )
 
 
+class BaseIsolationSpec(BaseModel):
+    """Specification for base isolation bearings beneath the superstructure."""
+
+    enabled: bool = True
+    bearing_type: Literal["LEAD_RUBBER", "FRICTION_PENDULUM"] = "LEAD_RUBBER"
+    target_period_s: float = Field(default=2.2, ge=1.5, le=3.5)
+    yield_strength_ratio: float = Field(default=0.06, ge=0.03, le=0.15)
+    post_yield_stiffness_ratio: float = Field(default=0.10, ge=0.05, le=0.25)
+    isolator_height_m: float = Field(default=0.35, gt=0.1, le=1.0)
+
+
 class RetrofitConstraints(BaseModel):
     """Architectural, budget, foundation, and performance constraints for retrofit optimization."""
 
@@ -150,6 +164,7 @@ class RetrofitPlan(BaseModel):
     braces: list[BraceSpec] = Field(default_factory=list)
     dampers: list[DamperSpec] = Field(default_factory=list)
     jackets: list[ColumnJacketSpec] = Field(default_factory=list)
+    base_isolation: BaseIsolationSpec | None = None
 
 
 class GroundMotionSpec(BaseModel):
@@ -208,3 +223,8 @@ class SimulationResult(BaseModel):
     response_spectrum: dict[str, Any] = Field(default_factory=dict)
     modal_periods_s: list[float] = Field(default_factory=list)
     modal_summary: list[dict[str, Any]] = Field(default_factory=list)
+    base_isolated: bool = False
+    isolator_count: int = 0
+    peak_isolator_disp_mm: float = 0.0
+    isolation_shear_reduction_pct: float = 0.0
+    code_audit: dict[str, Any] = Field(default_factory=dict)

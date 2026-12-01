@@ -570,7 +570,7 @@ html, body {
 
 .right-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 3px;
   padding: 7px 10px;
   background: var(--surface-recessed);
@@ -581,9 +581,9 @@ html, body {
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
-  padding: 5px 2px;
+  padding: 5px 1px;
   border-radius: 3px;
   cursor: pointer;
   text-align: center;
@@ -738,6 +738,28 @@ html, body {
 .roi-strip {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.pushover-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.pushover-dir-seg {
+  flex-shrink: 0;
+}
+
+.pushover-controls .btn-compact {
+  flex: 1;
+}
+
+.pushover-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
   gap: 5px;
   margin-top: 8px;
 }
@@ -1460,4 +1482,117 @@ html, body {
   .district-kpi-grid {
     grid-template-columns: repeat(2, 1fr);
   }
+}
+
+/* --- ACI 318 & Foundation Audit Card --- */
+.audit-card {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audit-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.audit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-label {
+  color: var(--ink-secondary);
+}
+
+.audit-notice {
+  border-top: 1px solid var(--border-control);
+  padding-top: 6px;
+  line-height: 1.35;
+}
+
+/* --- OpenSeesPy Analytical V&V Modal --- */
+.vv-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.vv-modal-backdrop.hidden {
+  display: none;
+}
+
+.vv-modal-shell {
+  width: min(760px, 100%);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--surface-panel);
+  border: 1px solid var(--border-panel);
+}
+
+.vv-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-control);
+  background: var(--surface-recessed);
+}
+
+.vv-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vv-modal-body {
+  padding: 12px 14px;
+  overflow-y: auto;
+}
+
+.vv-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vv-table th {
+  text-align: left;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-control);
+}
+
+.vv-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-control);
+  color: var(--ink-primary);
+}
+
+.vv-table tbody tr:last-child td {
+  border-bottom: none;
 }

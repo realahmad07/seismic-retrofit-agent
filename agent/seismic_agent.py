@@ -80,16 +80,18 @@ def create_adversarial_pipeline() -> SequentialAgent:
     architect_agent = LlmAgent(
         name="architect_agent",
         model=model_name,
-        description="Designs and evaluates multi-technology retrofits (Braces, Viscous Dampers, RC Column Jackets).",
+        description="Designs and evaluates multi-technology retrofits (Braces, Viscous Dampers, RC Column Jackets, Base Isolation).",
         instruction=(
             "You are the Retrofit Architect. Inspect the Diagnostician's grid bounds, constraints, and any prior "
             "Red-Team feedback (state['red_team_feedback'] = {red_team_feedback?}). "
             "Call `test_multi_tech_retrofit` (1 to 2 purposeful candidates this turn): "
             "1) Respect `forbid_story1_braces`: NEVER place Story 1 braces when forbidden; use Story 1 RC Column Jacketing "
-            "(`jackets_json`) and/or Viscous Dampers (`dampers_json`) or upper-story braces instead. "
-            "2) Ensure BOTH X and Y lateral stiffness/damping are balanced across opposite perimeter grid lines so 90-degree "
+            "(`jackets_json`), Viscous Dampers (`dampers_json`), upper-story braces, or Lead-Rubber Base Isolation (`base_isolation_json`). "
+            "2) Base Isolation (`base_isolation_json='{\"enabled\": true, \"target_period_s\": 2.2}'`) is your 4th technology: "
+            "ideal when `max_base_shear_ratio` is tight, `target_drift_pct <= 1.0%`, or the open-ground-floor must remain unobstructed. "
+            "3) Ensure BOTH X and Y lateral stiffness/damping are balanced across opposite perimeter grid lines so 90-degree "
             "shaking and torsion <= 1.25 pass Red-Team attack. "
-            "3) Address any Red-Team failure reasons directly (e.g., add perpendicular Y-axis braces/dampers if 90deg failed). "
+            "4) Address any Red-Team failure reasons directly (e.g., add perpendicular Y-axis braces/dampers if 90deg failed). "
             "Report your candidate `run_id` and key metrics clearly for the Red-Team Engineer."
         ),
         tools=[test_multi_tech_retrofit],

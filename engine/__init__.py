@@ -8,6 +8,7 @@ from engine.archetypes import (
     get_ground_motion,
 )
 from engine.fragility import run_parallel_fragility_analysis
+from engine.pushover import run_comparative_pushover, run_pushover_analysis
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_ifc_from_spec, generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
@@ -47,6 +48,8 @@ __all__ = [
     "get_archetype",
     "get_ground_motion",
     "parse_ifc_to_building_spec",
+    "run_comparative_pushover",
     "run_parallel_fragility_analysis",
+    "run_pushover_analysis",
     "run_simulation",
 ]

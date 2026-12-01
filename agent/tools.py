@@ -13,6 +13,7 @@ from agent.store import run_store
 from engine.archetypes import SITE_CLASSES, get_archetype, get_ground_motion
 from engine.ifc_parser import parse_ifc_to_building_spec
 from engine.schemas import (
+    BaseIsolationSpec,
     BraceSpec,
     BuildingSpec,
     ColumnJacketSpec,
@@ -445,8 +446,9 @@ def test_multi_tech_retrofit(
     jackets_json: str,
     rationale: str,
     tool_context: ToolContext,
+    base_isolation_json: str = "",
 ) -> dict[str, Any]:
-    """Evaluate a combined Steel Braces + Viscous Dampers + RC Column Jacketing retrofit in OpenSeesPy.
+    """Evaluate a combined Steel Braces + Viscous Dampers + RC Column Jacketing + Base Isolation retrofit in OpenSeesPy.
 
     Args:
         braces_json: JSON array of BraceSpec objects (use "[]" if none).
@@ -454,6 +456,7 @@ def test_multi_tech_retrofit(
         jackets_json: JSON array of ColumnJacketSpec objects (use "[]" if none).
         rationale: Concise structural engineering rationale for this candidate.
         tool_context: ADK-injected ToolContext holding active building and constraint state.
+        base_isolation_json: Optional JSON object for BaseIsolationSpec (use "" or "{}" if none).
 
     Returns:
         Compact performance metrics, BOQ, carbon footprint, constraint checks, and run_id.
@@ -488,13 +491,37 @@ def test_multi_tech_retrofit(
                 "valid_bounds": _valid_bounds_summary(building),
             }
 
+    base_iso_spec: BaseIsolationSpec | None = None
+    iso_txt = (base_isolation_json or "").strip()
+    if iso_txt and iso_txt != "{}":
+        try:
+            iso_data = json.loads(iso_txt)
+            if not isinstance(iso_data, dict):
+                return {
+                    "status": "validation_error",
+                    "error": "base_isolation_json must be a JSON object.",
+                    "valid_bounds": _valid_bounds_summary(building),
+                }
+            base_iso_spec = BaseIsolationSpec.model_validate(iso_data)
+        except (json.JSONDecodeError, ValidationError) as exc:
+            return {
+                "status": "validation_error",
+                "error": f"Invalid base_isolation_json: {exc}",
+                "valid_bounds": _valid_bounds_summary(building),
+            }
+
     assert (
         raw_braces is not None and raw_dampers is not None and raw_jackets is not None
     )
-    if not (raw_braces or raw_dampers or raw_jackets):
+    if not (
+        raw_braces
+        or raw_dampers
+        or raw_jackets
+        or (base_iso_spec is not None and base_iso_spec.enabled)
+    ):
         return {
             "status": "validation_error",
-            "error": "At least one brace, damper, or column jacket must be specified.",
+            "error": "At least one brace, damper, column jacket, or enabled base isolation must be specified.",
             "valid_bounds": _valid_bounds_summary(building),
         }
 
@@ -572,7 +599,12 @@ def test_multi_tech_retrofit(
             }
         jacket_specs.append(jacket)
 
-    plan = RetrofitPlan(braces=brace_specs, dampers=damper_specs, jackets=jacket_specs)
+    plan = RetrofitPlan(
+        braces=brace_specs,
+        dampers=damper_specs,
+        jackets=jacket_specs,
+        base_isolation=base_iso_spec,
+    )
     site_class = str(tool_context.state.get("site_class", "D"))
     aftershock = bool(tool_context.state.get("aftershock", False))
     res = run_simulation(
@@ -672,6 +704,7 @@ def test_multi_tech_retrofit(
         braces=[b.model_dump() for b in brace_specs],
         dampers=[d.model_dump() for d in damper_specs],
         jackets=[j.model_dump() for j in jacket_specs],
+        base_isolation=base_iso_spec.model_dump() if base_iso_spec else None,
         source_ifc_path=tool_context.state.get("source_ifc_path"),
         boq=res.boq,
         summary=compact_summary,
@@ -701,6 +734,11 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
         braces=[BraceSpec.model_validate(b) for b in run.get("braces", [])],
         dampers=[DamperSpec.model_validate(d) for d in run.get("dampers", [])],
         jackets=[ColumnJacketSpec.model_validate(j) for j in run.get("jackets", [])],
+        base_isolation=(
+            BaseIsolationSpec.model_validate(run["base_isolation"])
+            if run.get("base_isolation")
+            else None
+        ),
     )
     constraints = _get_active_constraints(tool_context)
     baseline_shear = float(tool_context.state.get("baseline_peak_base_shear_kn") or 0.0)

@@ -24,6 +24,7 @@ from agent.tools import (
 )
 from engine.archetypes import get_ground_motion
 from engine.schemas import (
+    BaseIsolationSpec,
     BraceSpec,
     BuildingSpec,
     ColumnJacketSpec,
@@ -179,6 +180,7 @@ def _execute_plan_simulation(
         braces=[b.model_dump() for b in plan.braces],
         dampers=[d.model_dump() for d in plan.dampers],
         jackets=[j.model_dump() for j in plan.jackets],
+        base_isolation=plan.base_isolation.model_dump() if plan.base_isolation else None,
         source_ifc_path=source_ifc_path,
         boq=res.boq,
         summary=summary,
@@ -449,6 +451,7 @@ async def _run_live_adk_turn(
         dampers_json: str,
         jackets_json: str,
         edit_summary: str,
+        base_isolation_json: str = "",
     ) -> dict[str, Any]:
         """Validate and simulate a modified RetrofitPlan in OpenSeesPy and persist to RunStore."""
         turn_state["tool_actions"].append("apply_retrofit_edit")
@@ -510,8 +513,28 @@ async def _run_live_adk_turn(
                 }
             jacket_specs.append(j)
 
+        base_iso_spec: BaseIsolationSpec | None = None
+        iso_txt = (base_isolation_json or "").strip()
+        if iso_txt and iso_txt != "{}":
+            try:
+                iso_data = json.loads(iso_txt)
+                if not isinstance(iso_data, dict):
+                    return {
+                        "status": "validation_error",
+                        "error": "base_isolation_json must be a JSON object.",
+                    }
+                base_iso_spec = BaseIsolationSpec.model_validate(iso_data)
+            except (json.JSONDecodeError, ValidationError) as exc:
+                return {
+                    "status": "validation_error",
+                    "error": f"Invalid base_isolation_json: {exc}",
+                }
+
         plan = RetrofitPlan(
-            braces=brace_specs, dampers=damper_specs, jackets=jacket_specs
+            braces=brace_specs,
+            dampers=damper_specs,
+            jackets=jacket_specs,
+            base_isolation=base_iso_spec,
         )
         saved = _execute_plan_simulation(
             session_id=session_id,
@@ -650,6 +673,11 @@ def _run_offline_parser_turn(
     jackets = [
         ColumnJacketSpec.model_validate(j) for j in (active_run.get("jackets") or [])
     ]
+    base_isolation = (
+        BaseIsolationSpec.model_validate(active_run["base_isolation"])
+        if active_run.get("base_isolation")
+        else None
+    )
 
     tool_actions: list[str] = []
     edit_notes: list[str] = []
@@ -689,6 +717,21 @@ def _run_offline_parser_turn(
     wants_red_team = any(
         kw in text for kw in ("red team", "red-team", "stress test", "audit")
     )
+    wants_base_isolation = any(
+        kw in text
+        for kw in ("base isolation", "base-isolation", "isolator", "lead rubber", "lrb")
+    )
+
+    if wants_base_isolation:
+        base_isolation = BaseIsolationSpec(enabled=True, target_period_s=2.2)
+        before_cnt = len(braces)
+        braces = [b for b in braces if b.story != 1]
+        removed = before_cnt - len(braces)
+        edit_notes.append(
+            f"Enabled Lead-Rubber Base Isolation (T=2.2s)"
+            + (f" and removed {removed} Story 1 brace(s)" if removed else "")
+        )
+        modified = True
 
     if wants_open_ground:
         before_cnt = len(braces)
@@ -809,7 +852,12 @@ def _run_offline_parser_turn(
     target_run = active_run
 
     if modified:
-        plan = RetrofitPlan(braces=braces, dampers=dampers, jackets=jackets)
+        plan = RetrofitPlan(
+            braces=braces,
+            dampers=dampers,
+            jackets=jackets,
+            base_isolation=base_isolation,
+        )
         created_run = _execute_plan_simulation(
             session_id=session_id,
             building=building,

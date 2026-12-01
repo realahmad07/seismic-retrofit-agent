@@ -57,7 +57,8 @@ class RunStore:
                     best_cost_usd REAL,
                     passes_code INTEGER NOT NULL DEFAULT 0,
                     run_count INTEGER NOT NULL DEFAULT 0,
-                    fragility_json TEXT
+                    fragility_json TEXT,
+                    pushover_json TEXT
                 )
                 """)
             cur.execute("""
@@ -74,6 +75,7 @@ class RunStore:
                     source_ifc_path TEXT,
                     boq_json TEXT NOT NULL DEFAULT '{}',
                     red_team_json TEXT,
+                    base_isolation_json TEXT,
                     summary_json TEXT NOT NULL,
                     telemetry_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
@@ -86,6 +88,8 @@ class RunStore:
             }
             if "fragility_json" not in existing_session_cols:
                 cur.execute("ALTER TABLE sessions ADD COLUMN fragility_json TEXT")
+            if "pushover_json" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN pushover_json TEXT")
 
             existing_cols = {
                 row["name"] for row in cur.execute("PRAGMA table_info(runs)").fetchall()
@@ -96,6 +100,7 @@ class RunStore:
                 ("source_ifc_path", "TEXT"),
                 ("boq_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("red_team_json", "TEXT"),
+                ("base_isolation_json", "TEXT"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -150,6 +155,11 @@ class RunStore:
                 if "red_team_json" in keys and row["red_team_json"]
                 else None
             ),
+            "base_isolation": (
+                json.loads(row["base_isolation_json"])
+                if "base_isolation_json" in keys and row["base_isolation_json"]
+                else None
+            ),
             "summary": json.loads(row["summary_json"]),
             "telemetry": json.loads(row["telemetry_json"]),
         }
@@ -191,6 +201,7 @@ class RunStore:
         source_ifc_path: str | None = None,
         boq: dict[str, Any] | None = None,
         red_team_report: dict[str, Any] | None = None,
+        base_isolation: dict[str, Any] | None = None,
     ) -> str:
         """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
@@ -212,6 +223,7 @@ class RunStore:
                 "source_ifc_path": source_ifc_path,
                 "boq": boq_dict,
                 "red_team_report": red_team_report,
+                "base_isolation": base_isolation,
                 "summary": summary,
                 "telemetry": telemetry,
             }
@@ -222,8 +234,8 @@ class RunStore:
                 INSERT OR REPLACE INTO runs (
                     run_id, session_id, iteration, label, building_spec_json,
                     ground_motion_id, braces_json, dampers_json, jackets_json,
-                    source_ifc_path, boq_json, red_team_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_ifc_path, boq_json, red_team_json, base_isolation_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -240,6 +252,11 @@ class RunStore:
                     (
                         json.dumps(red_team_report)
                         if red_team_report is not None
+                        else None
+                    ),
+                    (
+                        json.dumps(base_isolation)
+                        if base_isolation is not None
                         else None
                     ),
                     json.dumps(summary),
@@ -420,6 +437,42 @@ class RunStore:
             if row is not None and row["fragility_json"] is not None:
                 try:
                     return json.loads(row["fragility_json"])
+                except Exception:
+                    return None
+            return None
+
+    def save_session_pushover(
+        self, session_id: str, data: dict[str, Any]
+    ) -> None:
+        """Persist pushover analysis JSON in SQLite sessions table."""
+        with self._lock:
+            now = _utc_now_iso()
+            payload = json.dumps(data)
+            cur = self._conn.execute(
+                "UPDATE sessions SET pushover_json = ?, updated_at = ? WHERE session_id = ?",
+                (payload, now, session_id),
+            )
+            if cur.rowcount == 0:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO sessions (
+                        session_id, created_at, updated_at, archetype_id, ground_motion_id, pushover_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (session_id, now, now, "custom", "unknown", payload),
+                )
+            self._conn.commit()
+
+    def get_session_pushover(self, session_id: str) -> dict[str, Any] | None:
+        """Fetch persisted pushover analysis JSON for session_id."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT pushover_json FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None and row["pushover_json"] is not None:
+                try:
+                    return json.loads(row["pushover_json"])
                 except Exception:
                     return None
             return None

@@ -730,12 +730,249 @@ def _build_fragility_verdict_callout(fragility_data: dict[str, Any]) -> Table:
     return tbl
 
 
+def _build_pushover_capacity_plot(pushover_data: dict[str, Any]) -> Drawing:
+    """Create a vector LinePlot showing ASCE 41 Pushover Capacity Curves (Base Shear kN vs Roof Drift %) with IO/LS/CP markers."""
+    width, height = 470, 170
+    d = Drawing(width, height)
+    d.add(
+        Rect(
+            0,
+            0,
+            width,
+            height,
+            fillColor=SURFACE_LIGHT,
+            strokeColor=BORDER_GREY,
+            strokeWidth=0.75,
+        )
+    )
+    d.add(
+        String(
+            12,
+            height - 15,
+            "ASCE 41 PUSHOVER CAPACITY CURVE (BASE SHEAR kN vs. ROOF DRIFT %)",
+            fontName="Helvetica-Bold",
+            fontSize=8.5,
+            fillColor=SLATE_INK,
+        )
+    )
+
+    base = pushover_data.get("baseline") or {}
+    retro = pushover_data.get("retrofit") or {}
+    base_curve = base.get("curve") or []
+    retro_curve = retro.get("curve") or []
+
+    base_pts = [
+        (float(p.get("roof_drift_pct", 0.0)), float(p.get("base_shear_kn", 0.0)))
+        for p in base_curve
+    ]
+    retro_pts = [
+        (float(p.get("roof_drift_pct", 0.0)), float(p.get("base_shear_kn", 0.0)))
+        for p in retro_curve
+    ]
+
+    if not base_pts or not retro_pts:
+        d.add(
+            String(
+                20,
+                height / 2,
+                "Pushover capacity curve data unavailable.",
+                fontName="Helvetica",
+                fontSize=8,
+                fillColor=SLATE_MUTED,
+            )
+        )
+        return d
+
+    max_drift = max(
+        max((pt[0] for pt in base_pts), default=4.5),
+        max((pt[0] for pt in retro_pts), default=4.5),
+        0.5,
+    )
+    max_shear = max(
+        max((pt[1] for pt in base_pts), default=100.0),
+        max((pt[1] for pt in retro_pts), default=100.0),
+        10.0,
+    )
+    y_max = max_shear * 1.15
+
+    lp = LinePlot()
+    lp.x = 48
+    lp.y = 26
+    lp.width = width - 72
+    lp.height = height - 52
+    lp.data = [base_pts, retro_pts]
+    lp.lines[0].strokeColor = VERMILION_TEXT
+    lp.lines[0].strokeWidth = 1.6
+    lp.lines[1].strokeColor = COBALT
+    lp.lines[1].strokeWidth = 2.0
+
+    lp.xValueAxis.valueMin = 0.0
+    lp.xValueAxis.valueMax = round(max_drift * 1.05, 2)
+    lp.xValueAxis.labels.fontName = "Helvetica"
+    lp.xValueAxis.labels.fontSize = 7
+    lp.xValueAxis.labels.fillColor = SLATE_MUTED
+
+    lp.yValueAxis.valueMin = 0.0
+    lp.yValueAxis.valueMax = y_max
+    lp.yValueAxis.labels.fontName = "Helvetica"
+    lp.yValueAxis.labels.fontSize = 7
+    lp.yValueAxis.labels.fillColor = SLATE_MUTED
+    d.add(lp)
+
+    # IO / LS / CP vertical reference lines (from retrofit or baseline markers)
+    x_span = max(lp.xValueAxis.valueMax - lp.xValueAxis.valueMin, 1e-6)
+    perf_specs = [
+        ("io", "IO", EMERALD_TEXT),
+        ("ls", "LS", AMBER),
+        ("cp", "CP", VERMILION_TEXT),
+    ]
+    for key, label_txt, col in perf_specs:
+        marker = retro.get(key) or base.get(key)
+        if isinstance(marker, dict) and marker.get("roof_drift_pct") is not None:
+            drift_val = float(marker["roof_drift_pct"])
+            if 0.0 <= drift_val <= lp.xValueAxis.valueMax:
+                px = lp.x + (drift_val / x_span) * lp.width
+                d.add(
+                    Line(
+                        px,
+                        lp.y,
+                        px,
+                        lp.y + lp.height,
+                        strokeColor=col,
+                        strokeWidth=0.85,
+                        strokeDashArray=[3, 2],
+                    )
+                )
+                d.add(
+                    String(
+                        px + 2,
+                        lp.y + lp.height - 9,
+                        f"{label_txt} ({drift_val:.2f}%)",
+                        fontName="Helvetica-Bold",
+                        fontSize=6.5,
+                        fillColor=col,
+                    )
+                )
+
+    # Legend
+    d.add(Line(width - 175, height - 12, width - 160, height - 12, strokeColor=VERMILION_TEXT, strokeWidth=1.8))
+    d.add(String(width - 156, height - 15, "Baseline", fontName="Helvetica", fontSize=7, fillColor=SLATE_INK))
+    d.add(Line(width - 105, height - 12, width - 90, height - 12, strokeColor=COBALT, strokeWidth=2.0))
+    d.add(String(width - 86, height - 15, "Retrofit", fontName="Helvetica", fontSize=7, fillColor=SLATE_INK))
+    return d
+
+
+def _build_pushover_summary_table(pushover_data: dict[str, Any]) -> Table:
+    """Create a compact Bilinear Capacity Summary Table comparing Baseline vs Retrofit."""
+    base = pushover_data.get("baseline") or {}
+    retro = pushover_data.get("retrofit") or {}
+    comp = pushover_data.get("comparison") or {}
+
+    rows = [
+        ["ASCE 41 BILINEAR CAPACITY METRIC", "BASELINE (UNRETROFITTED)", "ACTIVE RETROFIT"],
+        [
+            "Max Base Shear V_max (kN)",
+            f"{float(base.get('v_max_kn', 0.0)):.1f} kN",
+            f"{float(retro.get('v_max_kn', 0.0)):.1f} kN",
+        ],
+        [
+            "Base Shear Coefficient (V/W)",
+            f"{float(base.get('max_v_over_w', 0.0)):.3f}",
+            f"{float(retro.get('max_v_over_w', 0.0)):.3f}",
+        ],
+        [
+            "Effective Yield Drift (%)",
+            f"{float(base.get('yield_drift_pct', 0.0)):.2f}%",
+            f"{float(retro.get('yield_drift_pct', 0.0)):.2f}%",
+        ],
+        [
+            "Ductility Ratio (mu)",
+            f"{float(base.get('ductility_mu', 0.0)):.2f}",
+            f"{float(retro.get('ductility_mu', 0.0)):.2f}",
+        ],
+        [
+            "Lateral Strength Gain (%)",
+            "—",
+            f"+{float(comp.get('strength_gain_pct', 0.0)):.1f}%",
+        ],
+    ]
+
+    tbl = Table(rows, colWidths=[190, 140, 140])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_INK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("FONTSIZE", (0, 1), (-1, -1), 8),
+                ("TEXTCOLOR", (0, 1), (-1, -1), SLATE_INK),
+                ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+                ("ALIGN", (0, 0), (0, -1), "LEFT"),
+                ("GRID", (0, 0), (-1, -1), 0.5, BORDER_GREY),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SURFACE_LIGHT]),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    return tbl
+
+
+def _build_code_audit_table(code_audit: dict[str, Any]) -> Table:
+    """Build a compact ACI 318 / Footing Uplift / AISC Profile audit table."""
+    scwb = code_audit.get("scwb_ratio", "—")
+    scwb_ok = "PASS" if code_audit.get("scwb_ok") else "FAIL"
+    axial = code_audit.get("max_axial_ratio", "—")
+    axial_ok = "PASS" if code_audit.get("axial_ok") else "FAIL"
+    shear = code_audit.get("max_shear_dcr", "—")
+    shear_ok = "PASS" if code_audit.get("shear_ok") else "FAIL"
+    uplift = code_audit.get("peak_footing_uplift_kn", 0.0)
+    uplift_warn = "WARN" if code_audit.get("uplift_warning") else "OK"
+    kl_r = code_audit.get("max_kl_r", "—")
+    slend_ok = "PASS" if code_audit.get("slenderness_ok", True) else "FAIL"
+    profiles = code_audit.get("brace_profiles") or []
+    prof_str = ", ".join(str(p.get("profile", p)) for p in profiles[:3]) if profiles else "None"
+    audit_hash = code_audit.get("audit_hash", "—")
+
+    rows = [
+        ["ACI 318 / AISC 360 / UPLIFT CODE AUDIT", "VALUE / PROFILE", "STATUS", "AUDIT HASH"],
+        ["Strong-Col / Weak-Beam (SCWB >= 1.20)", f"{scwb}", scwb_ok, str(audit_hash)],
+        ["Max Column Axial Ratio (Pu/Ag*fc <= 0.40)", f"{axial}", axial_ok, ""],
+        ["Max Column Shear DCR (Vu/phiVn <= 1.00)", f"{shear}", shear_ok, ""],
+        ["Peak Footing Uplift Tension", f"{float(uplift):.1f} kN", uplift_warn, ""],
+        ["AISC 360 Brace Profile (KL/r <= 200)", f"{prof_str} (KL/r={kl_r})", slend_ok, ""],
+    ]
+    tbl = Table(rows, colWidths=[2.6 * inch, 2.0 * inch, 0.9 * inch, 1.7 * inch])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_INK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+                ("FONTNAME", (0, 1), (-1, -1), "Helvetica"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    return tbl
+
+
 def generate_engineering_dossier_pdf(
     session_runs: list[dict[str, Any]],
     winning_run: dict[str, Any],
     baseline_run: dict[str, Any] | None,
     output_path: str,
     fragility_data: dict[str, Any] | None = None,
+    pushover_data: dict[str, Any] | None = None,
 ) -> str:
     """Generate a stamped Swiss architectural BCP-2021 PDF engineering dossier (2 or 3 pages)."""
     out_file = Path(output_path)
@@ -1213,6 +1450,48 @@ def generate_engineering_dossier_pdf(
         story.append(_build_economic_roi_table(fragility_data))
         story.append(Spacer(1, 6))
         story.append(_build_fragility_verdict_callout(fragility_data))
+
+    # Page 4 (or 3): ASCE 41 Nonlinear Static Pushover Capacity (when pushover_data is provided)
+    if pushover_data and (pushover_data.get("baseline") or pushover_data.get("retrofit")):
+        story.append(PageBreak())
+        sec_num = 6 if fragility_data else 5
+        story.append(
+            Paragraph(
+                f"{sec_num}. ASCE 41 NONLINEAR STATIC PUSHOVER CAPACITY",
+                section_hdr,
+            )
+        )
+        meta_push = Paragraph(
+            f"Direction: <b>{pushover_data.get('direction', 'X')}</b>  |  "
+            f"Pushover Runtime: <b>{float(pushover_data.get('runtime_sec', 0.0)):.2f}s</b>",
+            body_sm,
+        )
+        story.append(meta_push)
+        story.append(Spacer(1, 6))
+        story.append(_build_pushover_capacity_plot(pushover_data))
+        story.append(Spacer(1, 8))
+        story.append(_build_pushover_summary_table(pushover_data))
+
+    code_audit = win_sum.get("code_audit") or winning_run.get("code_audit") or {}
+    if code_audit:
+        story.append(Spacer(1, 8))
+        story.append(Paragraph("CODE AUDIT &amp; STRUCTURAL CHECKS", section_hdr))
+        story.append(_build_code_audit_table(code_audit))
+
+    audit_hash_str = code_audit.get("audit_hash", "N/A") if code_audit else "N/A"
+    footer_stamp = Paragraph(
+        f"<b>PRELIMINARY DESIGN — REQUIRES LICENSED PEC/PE REVIEW</b>  |  Audit Hash: {audit_hash_str}",
+        ParagraphStyle(
+            "SGFooterStamp",
+            parent=body_sm,
+            fontName="Helvetica-Bold",
+            fontSize=7.5,
+            textColor=SLATE_MUTED,
+            spaceBefore=10,
+        ),
+    )
+    story.append(Spacer(1, 8))
+    story.append(footer_stamp)
 
     doc.build(story)
     return str(out_file)
