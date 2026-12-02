@@ -80,3 +80,12 @@ Open **http://127.0.0.1:8000** in your browser.
 .\.venv\Scripts\python.exe -m pytest test_step12.py test_step11c.py test_step11b.py test_step11a.py test_step10c.py test_step10b.py test_step10a.py test_step9d.py test_step8.py test_step7.py test_step6.py test_api.py -v
 ```
 - **20 passed** across OpenSeesPy physics, V&V analytical benchmark (`< 1%` error), ACI 318 / AISC / footing uplift audit, Base Isolation, ASCE 41 Pushover, AutoCAD `.DXF` audit (`0` errors), IFC4 validation (`0` errors), District Knapsack Triage, and Swiss CAD frontend (`node --check static/app.js` exit `0`).
+
+---
+
+## Phase 13 Upgrades (Steps 13A – 13B)
+
+| Step | Capability | Key Modules |
+|---|---|---|
+| **13A** | **BCP-2021 20-City Seismic Hazard Engine** (`Ss`/`S1`, Risk Categories II–IV, SDC, Design Spectrum overlay) & **FEMA 356 Brick Masonry Infill Walls** (`Concrete01` compression-only struts + 3D terracotta quads) | `engine/bcp_hazard.py`, `engine/solver.py`, `static/app.js` |
+| **13B** | **4D Construction Phasing & Tenant Downtime Estimator**, **Clause-by-Clause Code Inspector** (`BCP-2021`/`ACI 318`/`ASCE 7`/`AISC 341`), & **3D 4D Build Mode** (shoring, concrete, hardware, PEC/PE sign-off) | `engine/phasing.py`, `engine/code_audit.py`, `engine/pdf_report.py`, `static/app.js` |
