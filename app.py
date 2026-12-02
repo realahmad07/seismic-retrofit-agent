@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections import Counter
 from pathlib import Path
 from typing import Any, AsyncGenerator, Literal, Sequence
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -34,9 +38,16 @@ from engine.bcp_hazard import (
     RISK_CATEGORIES,
     compute_bcp2021_hazard,
 )
+from engine.city_map import (
+    building_footprint_to_spec,
+    evaluate_city_triage,
+    fetch_osm_neighborhood,
+    get_city_map_preset,
+    list_city_map_presets,
+)
 from engine.dxf_exporter import export_retrofit_dxf
 from engine.ifc_exporter import export_retrofitted_ifc
-from engine.ifc_generator import generate_sample_ifc
+from engine.ifc_generator import generate_ifc_from_spec, generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
 from engine.pdf_report import (
     generate_engineering_dossier_pdf,
@@ -140,6 +151,31 @@ class PortfolioTriageRequest(BaseModel):
 class PortfolioReallocateRequest(BaseModel):
     budget_usd: float = Field(..., ge=0.0)
     objective: Literal["lives_and_value", "lives_only", "max_roi"] = "lives_and_value"
+
+
+class CityMapFetchOsmRequest(BaseModel):
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    radius_m: int = Field(default=280, ge=100, le=600)
+    pga_g: float | None = Field(default=None, ge=0.05, le=1.5)
+    site_class: SiteClass | None = None
+    budget_usd: float = Field(default=55000.0, ge=0.0)
+
+
+class CityMapTriageRequest(BaseModel):
+    buildings: list[dict[str, Any]]
+    pga_g: float = Field(..., ge=0.05, le=1.5)
+    site_class: SiteClass = "D"
+    budget_usd: float = Field(default=55000.0, ge=0.0)
+
+
+class CityMapEnterTier2Request(BaseModel):
+    building: dict[str, Any]
+    ground_motion_id: str | None = None
+    site_class: SiteClass = "D"
+    city_id: str | None = None
+    masonry_infill: bool = True
+    forbid_story1_braces: bool | None = None
 
 
 def _validate_retrofit_grid_bounds(
@@ -703,29 +739,24 @@ async def api_agent_stream(
     )
 
 
-@app.post("/api/simulate/quick")
-def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
-    """Run deterministic multi-tech showcase (Baseline, Bracing/Jacket, Hybrid Damper+Jacket, Red-Team, Pareto)."""
-    try:
-        building = _load_building(req.source_type, req.source_id_or_path)
-        gm = get_ground_motion(req.ground_motion_id.strip())
-        bcp_hazard = (
-            compute_bcp2021_hazard(
-                city_id=req.city_id,
-                site_class=req.site_class,
-                risk_category=req.risk_category,
-            )
-            if req.city_id
-            else None
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    session_id = req.session_id or f"quick_{uuid4().hex[:8]}"
+def _execute_quick_compare(
+    *,
+    building: BuildingSpec,
+    gm: Any,
+    session_id: str,
+    source_ifc_path: str | None = None,
+    forbid_story1_braces: bool = False,
+    target_drift_pct: float = 2.0,
+    max_base_shear_ratio: float | None = None,
+    site_class: str = "D",
+    aftershock: bool = False,
+    city_id: str | None = None,
+    risk_category: str = "II",
+    masonry_infill: bool = False,
+    bcp_hazard: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run deterministic multi-tech OpenSeesPy Quick Compare, Red-Team, Pareto, and persist to run_store."""
     building_dict = building.model_dump()
-    source_ifc_path = (
-        req.source_id_or_path.strip() if req.source_type == "ifc" else None
-    )
     n_stories = len(building.story_heights)
 
     # 0. Bi-directional Baseline
@@ -735,11 +766,11 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         braces=None,
         bidirectional=True,
         excitation_angle_deg=0.0,
-        site_class=req.site_class,
-        aftershock=req.aftershock,
-        city_id=req.city_id,
-        risk_category=req.risk_category,
-        masonry_infill=req.masonry_infill,
+        site_class=site_class,
+        aftershock=aftershock,
+        city_id=city_id,
+        risk_category=risk_category,
+        masonry_infill=masonry_infill,
     )
     base_summary = _summarize_result(
         base_res, iteration=0, label="Unretrofitted Baseline"
@@ -766,7 +797,7 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     )
 
     # 1. Candidate 1: Symmetric X+Y Steel Bracing (or S1 RC Jacket + Upper Braces if forbid_story1_braces)
-    if req.forbid_story1_braces:
+    if forbid_story1_braces:
         upper_stories = list(range(2, n_stories + 1)) if n_stories >= 2 else []
         c1_braces = (
             _build_xy_braces(building, upper_stories, pattern="DIAGONAL", area_cm2=25.0)
@@ -791,11 +822,11 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         retrofit_plan=c1_plan,
         bidirectional=True,
         excitation_angle_deg=0.0,
-        site_class=req.site_class,
-        aftershock=req.aftershock,
-        city_id=req.city_id,
-        risk_category=req.risk_category,
-        masonry_infill=req.masonry_infill,
+        site_class=site_class,
+        aftershock=aftershock,
+        city_id=city_id,
+        risk_category=risk_category,
+        masonry_infill=masonry_infill,
     )
     c1_summary = _summarize_result(
         c1_res,
@@ -852,11 +883,11 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         retrofit_plan=c2_plan,
         bidirectional=True,
         excitation_angle_deg=0.0,
-        site_class=req.site_class,
-        aftershock=req.aftershock,
-        city_id=req.city_id,
-        risk_category=req.risk_category,
-        masonry_infill=req.masonry_infill,
+        site_class=site_class,
+        aftershock=aftershock,
+        city_id=city_id,
+        risk_category=risk_category,
+        masonry_infill=masonry_infill,
     )
     c2_label = "Iteration 2: Open-Ground Hybrid (S1 Jacket + Viscous Dampers)"
     c2_summary = _summarize_result(
@@ -881,67 +912,6 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         telemetry=c2_res.telemetry,
     )
 
-    # 3. Red-Team 4-scenario stress test on top passing candidate
-    candidates = [(c1_run_id, c1_plan, c1_res), (c2_run_id, c2_plan, c2_res)]
-    if req.forbid_story1_braces or req.target_drift_pct <= 1.0:
-        c3_iso = BaseIsolationSpec(enabled=True, target_period_s=2.2)
-        c3_plan = RetrofitPlan(base_isolation=c3_iso)
-        c3_res = run_simulation(
-            building,
-            gm,
-            retrofit_plan=c3_plan,
-            bidirectional=True,
-            excitation_angle_deg=0.0,
-            site_class=req.site_class,
-            aftershock=req.aftershock,
-            city_id=req.city_id,
-            risk_category=req.risk_category,
-            masonry_infill=req.masonry_infill,
-        )
-        c3_label = "Iteration 3: Lead-Rubber Base Isolation (T=2.2s)"
-        c3_summary = _summarize_result(
-            c3_res,
-            iteration=3,
-            label=c3_label,
-            rationale="Lead-rubber elastomeric base isolation decoupling superstructure from ground shaking while preserving open ground floor.",
-            baseline_drift_pct=base_res.max_drift_pct,
-        )
-        c3_run_id = run_store.save_run(
-            session_id=session_id,
-            iteration=3,
-            label=c3_label,
-            building_spec=building_dict,
-            ground_motion_id=gm.id,
-            braces=[],
-            dampers=[],
-            jackets=[],
-            base_isolation=c3_iso.model_dump(),
-            source_ifc_path=source_ifc_path,
-            boq=c3_res.boq,
-            summary=c3_summary,
-            telemetry=c3_res.telemetry,
-        )
-        candidates.append((c3_run_id, c3_plan, c3_res))
-    passing_cands = [c for c in candidates if c[2].passes_code]
-    target_id, target_plan, _ = (
-        min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd)
-        if passing_cands
-        else candidates[0]
-    )
-    red_team_report = _run_quick_red_team(
-        building,
-        target_plan,
-        req.target_drift_pct,
-        base_res.peak_base_shear_kn,
-        req.max_base_shear_ratio,
-        site_class=req.site_class,
-        aftershock=req.aftershock,
-    )
-    red_team_report["run_id"] = target_id
-    run_store.update_run_red_team(target_id, red_team_report)
-
-    pareto = compute_pareto_frontier(session_id)
-    best = run_store.get_best_passing_run(session_id)
     runs_out = [
         {
             "run_id": base_run_id,
@@ -972,18 +942,97 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         },
     ]
 
+    # 3. Red-Team 4-scenario stress test on top passing candidate (add LRB Base Isolation if needed)
+    candidates = [(c1_run_id, c1_plan, c1_res), (c2_run_id, c2_plan, c2_res)]
+    if (
+        forbid_story1_braces
+        or target_drift_pct <= 1.0
+        or (not c1_res.passes_code and not c2_res.passes_code)
+    ):
+        c3_iso = BaseIsolationSpec(enabled=True, target_period_s=2.2)
+        c3_plan = RetrofitPlan(base_isolation=c3_iso)
+        c3_res = run_simulation(
+            building,
+            gm,
+            retrofit_plan=c3_plan,
+            bidirectional=True,
+            excitation_angle_deg=0.0,
+            site_class=site_class,
+            aftershock=aftershock,
+            city_id=city_id,
+            risk_category=risk_category,
+            masonry_infill=masonry_infill,
+        )
+        c3_label = "Iteration 3: Lead-Rubber Base Isolation (T=2.2s)"
+        c3_summary = _summarize_result(
+            c3_res,
+            iteration=3,
+            label=c3_label,
+            rationale="Lead-rubber elastomeric base isolation decoupling superstructure from ground shaking while preserving open ground floor.",
+            baseline_drift_pct=base_res.max_drift_pct,
+        )
+        c3_run_id = run_store.save_run(
+            session_id=session_id,
+            iteration=3,
+            label=c3_label,
+            building_spec=building_dict,
+            ground_motion_id=gm.id,
+            braces=[],
+            dampers=[],
+            jackets=[],
+            base_isolation=c3_iso.model_dump(),
+            source_ifc_path=source_ifc_path,
+            boq=c3_res.boq,
+            summary=c3_summary,
+            telemetry=c3_res.telemetry,
+        )
+        candidates.append((c3_run_id, c3_plan, c3_res))
+        runs_out.append(
+            {
+                "run_id": c3_run_id,
+                "iteration": 3,
+                "label": c3_label,
+                "braces": [],
+                "dampers": [],
+                "jackets": [],
+                "base_isolation": c3_iso.model_dump(),
+                "summary": c3_summary,
+            }
+        )
+
+    passing_cands = [c for c in candidates if c[2].passes_code]
+    target_id, target_plan, _ = (
+        min(passing_cands, key=lambda c: c[2].estimated_retrofit_cost_usd)
+        if passing_cands
+        else candidates[0]
+    )
+    red_team_report = _run_quick_red_team(
+        building,
+        target_plan,
+        target_drift_pct,
+        base_res.peak_base_shear_kn,
+        max_base_shear_ratio,
+        site_class=site_class,
+        aftershock=aftershock,
+    )
+    red_team_report["run_id"] = target_id
+    run_store.update_run_red_team(target_id, red_team_report)
+
+    pareto = compute_pareto_frontier(session_id)
+    best = _select_best_retrofit_run(session_id)
+
     return {
         "session_id": session_id,
         "building_spec": building_dict,
         "ground_motion_id": gm.id,
-        "site_class": req.site_class,
-        "city_id": req.city_id,
-        "risk_category": req.risk_category,
+        "site_class": site_class,
+        "city_id": city_id,
+        "risk_category": risk_category,
         "bcp_hazard": bcp_hazard,
         "bcp_design_sa_g": (bcp_hazard.get("design_spectrum") or {}).get("sa_g") if bcp_hazard else None,
-        "masonry_infill": req.masonry_infill,
-        "aftershock": req.aftershock,
-        "aftershock_enabled": req.aftershock,
+        "masonry_infill": masonry_infill,
+        "aftershock": aftershock,
+        "aftershock_enabled": aftershock,
         "baseline_run_id": base_run_id,
         "retrofit_run_id": c1_run_id,
         "best_passing_run_id": best["run_id"] if best else None,
@@ -993,6 +1042,66 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         "pareto": pareto,
         "red_team_report": red_team_report,
     }
+
+
+def _select_best_retrofit_run(session_id: str) -> dict[str, Any] | None:
+    """Prefer the lowest-cost passing retrofit run (iteration >= 1) so Split Compare shows Baseline vs Retrofit."""
+    runs = run_store.list_session_runs(session_id)
+    passing_retrofits = [
+        r
+        for r in runs
+        if int(r.get("iteration", 0)) >= 1
+        and (r.get("summary") or {}).get("passes_code") is True
+    ]
+    if passing_retrofits:
+        return min(
+            passing_retrofits,
+            key=lambda r: (
+                float((r.get("summary") or {}).get("estimated_retrofit_cost_usd", float("inf"))),
+                float((r.get("summary") or {}).get("max_drift_pct", float("inf"))),
+                int(r.get("iteration", 0)),
+            ),
+        )
+    return run_store.get_best_passing_run(session_id)
+
+
+@app.post("/api/simulate/quick")
+def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
+    """Run deterministic multi-tech showcase (Baseline, Bracing/Jacket, Hybrid Damper+Jacket, Red-Team, Pareto)."""
+    try:
+        building = _load_building(req.source_type, req.source_id_or_path)
+        gm = get_ground_motion(req.ground_motion_id.strip())
+        bcp_hazard = (
+            compute_bcp2021_hazard(
+                city_id=req.city_id,
+                site_class=req.site_class,
+                risk_category=req.risk_category,
+            )
+            if req.city_id
+            else None
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    session_id = req.session_id or f"quick_{uuid4().hex[:8]}"
+    source_ifc_path = (
+        req.source_id_or_path.strip() if req.source_type == "ifc" else None
+    )
+    return _execute_quick_compare(
+        building=building,
+        gm=gm,
+        session_id=session_id,
+        source_ifc_path=source_ifc_path,
+        forbid_story1_braces=req.forbid_story1_braces,
+        target_drift_pct=req.target_drift_pct,
+        max_base_shear_ratio=req.max_base_shear_ratio,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category,
+        masonry_infill=req.masonry_infill,
+        bcp_hazard=bcp_hazard,
+    )
 
 
 @app.get("/api/sessions")
@@ -1012,7 +1121,7 @@ def api_session_detail(session_id: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=404, detail=f"Session '{session_id}' not found."
         )
-    best = run_store.get_best_passing_run(session_id)
+    best = _select_best_retrofit_run(session_id)
     pareto = compute_pareto_frontier(session_id)
     return {
         "session_id": session_id,
@@ -1620,3 +1729,331 @@ def api_portfolio_export_pdf(
         media_type="application/pdf",
         filename=f"SeismicGuard_District_Triage_{portfolio_id}.pdf",
     )
+
+
+# ---------------------------------------------------------------------------
+# Step 14: Tier 1 Sunlit City Map + Tier 2 OpenSeesPy Deep Twin Handoff
+# ---------------------------------------------------------------------------
+
+_GROUND_TILE_CACHE: dict[tuple[float, float, int, str], bytes] = {}
+
+
+def _merge_preset_with_live_osm(
+    preset: dict[str, Any], osm_data: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge live Overpass OSM footprints and roads onto a curated preset without overlapping landmarks."""
+    if osm_data.get("source_mode") != "live_overpass_osm":
+        return preset
+
+    merged_buildings = [dict(b) for b in preset.get("buildings", [])]
+    existing_centers = [
+        b.get("centroid_m") or [0.0, 0.0] for b in merged_buildings
+    ]
+    added_osm = 0
+    for ob in osm_data.get("buildings", []):
+        if len(merged_buildings) >= 60:
+            break
+        oc = ob.get("centroid_m") or [0.0, 0.0]
+        overlaps = any(
+            math.hypot(float(oc[0]) - float(ec[0]), float(oc[1]) - float(ec[1])) < 16.0
+            for ec in existing_centers
+        )
+        if overlaps:
+            continue
+        b_copy = dict(ob)
+        b_copy["landmark"] = False
+        merged_buildings.append(b_copy)
+        existing_centers.append(oc)
+        added_osm += 1
+
+    preset_roads = [dict(r) for r in preset.get("roads_m", [])]
+    extra_roads = [dict(r) for r in osm_data.get("roads_m", [])[:12]]
+    road_names = list(preset.get("road_names", []))
+    for rname in osm_data.get("road_names", []):
+        if rname not in road_names:
+            road_names.append(rname)
+
+    return {
+        **preset,
+        "buildings": merged_buildings,
+        "roads_m": preset_roads + extra_roads,
+        "road_names": road_names[:8],
+        "source_mode": "merged_preset_plus_live_osm",
+        "live_osm_added": added_osm,
+    }
+
+
+def _evaluate_city_map_payload(
+    scene: dict[str, Any],
+    *,
+    pga_g: float | None,
+    site_class: str | None,
+    budget_usd: float,
+) -> dict[str, Any]:
+    """Run Tier 1 SDOF + BCP-2021 triage + hazard enrichment on a city map scene."""
+    resolved_pga = (
+        float(pga_g) if pga_g is not None else float(scene["default_pga_g"])
+    )
+    resolved_site = (
+        (site_class or str(scene["default_site_class"])).strip().upper()
+    )
+    if resolved_site not in SITE_CLASSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported site_class '{resolved_site}'. Valid: {sorted(SITE_CLASSES)}",
+        )
+
+    triage = evaluate_city_triage(
+        scene.get("buildings", []),
+        pga_g=resolved_pga,
+        site_class=resolved_site,
+        budget_usd=budget_usd,
+    )
+    city_id = str(scene.get("city_id") or "").strip().lower()
+    bcp_hazard = (
+        compute_bcp2021_hazard(city_id=city_id, site_class=resolved_site)
+        if city_id in PAKISTAN_CITIES
+        else None
+    )
+    return {
+        **scene,
+        "pga_g": resolved_pga,
+        "site_class": resolved_site,
+        "budget_usd": float(budget_usd),
+        "buildings": triage["buildings"],
+        "summary": triage["summary"],
+        "bcp_hazard": bcp_hazard,
+        "usd_to_pkr": USD_TO_PKR,
+    }
+
+
+def _fetch_ground_tile_bytes(lat: float, lon: float, zoom: int, style: str) -> bytes | None:
+    """Fetch satellite or street map tile bytes from Google Static Maps, ESRI, or CartoDB."""
+    google_key = (os.getenv("GOOGLE_MAPS_API_KEY") or "").strip()
+    if google_key and not google_key.lower().startswith("your_"):
+        maptype = "roadmap" if style == "street" else "satellite"
+        url = (
+            "https://maps.googleapis.com/maps/api/staticmap"
+            f"?center={lat:.6f},{lon:.6f}&zoom={zoom}&size=512x512&scale=2"
+            f"&maptype={maptype}&format=png&key={urllib.parse.quote(google_key)}"
+        )
+    else:
+        n = 1 << zoom
+        xtile = max(0, min(n - 1, int((lon + 180.0) / 360.0 * n)))
+        lat_clamped = max(-85.05112878, min(85.05112878, lat))
+        lat_rad = math.radians(lat_clamped)
+        ytile = max(
+            0,
+            min(
+                n - 1,
+                int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n),
+            ),
+        )
+        if style == "street":
+            url = f"https://basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{xtile}/{ytile}@2x.png"
+        else:
+            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ytile}/{xtile}"
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "SeismicGuard-Tier1-CityMap/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None
+            data = resp.read()
+            return data if data else None
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return None
+
+
+@app.get("/api/city-map/presets")
+def api_city_map_presets() -> dict[str, Any]:
+    """Return metadata for all 6 Pakistani Tier 1 City Map presets."""
+    return {
+        "presets": list_city_map_presets(),
+        "usd_to_pkr": USD_TO_PKR,
+    }
+
+
+@app.get("/api/city-map/preset/{preset_id}")
+async def api_city_map_preset_detail(
+    preset_id: str,
+    pga_g: float | None = Query(default=None, ge=0.05, le=1.5),
+    site_class: SiteClass | None = Query(default=None),
+    budget_usd: float = Query(default=55000.0, ge=0.0),
+    live_osm: bool = Query(default=False),
+) -> dict[str, Any]:
+    """Return high-detail urban preset + Tier 1 triage (<30 ms), optionally merged with live Overpass OSM."""
+    try:
+        preset = get_city_map_preset(preset_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if live_osm:
+        osm_data = await asyncio.to_thread(
+            fetch_osm_neighborhood,
+            float(preset["lat"]),
+            float(preset["lon"]),
+            280,
+        )
+        preset = _merge_preset_with_live_osm(preset, osm_data)
+
+    return _evaluate_city_map_payload(
+        preset,
+        pga_g=pga_g,
+        site_class=site_class,
+        budget_usd=budget_usd,
+    )
+
+
+@app.post("/api/city-map/fetch-osm")
+async def api_city_map_fetch_osm(req: CityMapFetchOsmRequest) -> dict[str, Any]:
+    """Fetch Overpass OSM neighborhood (with deterministic offline fallback) and run Tier 1 triage."""
+    neighborhood = await asyncio.to_thread(
+        fetch_osm_neighborhood,
+        req.lat,
+        req.lon,
+        req.radius_m,
+    )
+    return _evaluate_city_map_payload(
+        neighborhood,
+        pga_g=req.pga_g,
+        site_class=req.site_class,
+        budget_usd=req.budget_usd,
+    )
+
+
+@app.post("/api/city-map/triage")
+def api_city_map_triage(req: CityMapTriageRequest) -> dict[str, Any]:
+    """Run ultra-fast (<15 ms) Tier 1 SDOF fragility + density knapsack recalculation."""
+    triage = evaluate_city_triage(
+        req.buildings,
+        pga_g=req.pga_g,
+        site_class=req.site_class,
+        budget_usd=req.budget_usd,
+    )
+    return {
+        **triage,
+        "pga_g": float(req.pga_g),
+        "site_class": req.site_class,
+        "budget_usd": float(req.budget_usd),
+        "usd_to_pkr": USD_TO_PKR,
+    }
+
+
+@app.get("/api/city-map/ground-tile")
+async def api_city_map_ground_tile(
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    zoom: int = Query(default=16, ge=1, le=20),
+    style: Literal["satellite", "street"] = Query(default="satellite"),
+) -> Response:
+    """Fetch and cache a satellite or street ground tile (returns 204 if offline)."""
+    clean_style = "street" if style == "street" else "satellite"
+    cache_key = (round(float(lat), 4), round(float(lon), 4), int(zoom), clean_style)
+    cached = _GROUND_TILE_CACHE.get(cache_key)
+    if cached is not None:
+        return Response(
+            content=cached,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    tile_bytes = await asyncio.to_thread(
+        _fetch_ground_tile_bytes, float(lat), float(lon), int(zoom), clean_style
+    )
+    if not tile_bytes:
+        return Response(status_code=204)
+
+    if len(_GROUND_TILE_CACHE) >= 256:
+        _GROUND_TILE_CACHE.clear()
+    _GROUND_TILE_CACHE[cache_key] = tile_bytes
+    return Response(
+        content=tile_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.post("/api/city-map/enter-tier2")
+async def api_city_map_enter_tier2(req: CityMapEnterTier2Request) -> dict[str, Any]:
+    """Convert any Tier 1 building footprint into an IFC4 digital twin and run full Tier 2 OpenSeesPy audit."""
+    if not req.building:
+        raise HTTPException(status_code=400, detail="building payload must not be empty.")
+
+    building_spec = building_footprint_to_spec(req.building)
+    resolved_city_id = (
+        req.city_id.strip().lower()
+        if req.city_id and req.city_id.strip().lower() in PAKISTAN_CITIES
+        else None
+    )
+    resolved_site = req.site_class.strip().upper()
+    if resolved_site not in SITE_CLASSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported site_class '{req.site_class}'.",
+        )
+
+    gm_id = (
+        req.ground_motion_id.strip()
+        if req.ground_motion_id and req.ground_motion_id.strip()
+        else (
+            str(req.building.get("default_ground_motion_id") or "").strip()
+            or (
+                str(PAKISTAN_CITIES[resolved_city_id]["default_ground_motion_id"])
+                if resolved_city_id
+                else "islamabad_margalla_z3"
+            )
+        )
+    )
+    try:
+        gm = get_ground_motion(gm_id)
+        bcp_hazard = (
+            compute_bcp2021_hazard(
+                city_id=resolved_city_id,
+                site_class=resolved_site,
+                risk_category="II",
+            )
+            if resolved_city_id
+            else None
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    safe_bid = building_spec.id or f"bldg_{uuid4().hex[:6]}"
+    ifc_path = UPLOADS_DIR / f"city_{safe_bid}.ifc"
+    generate_ifc_from_spec(building_spec, str(ifc_path))
+    ifc_rel_path = ifc_path.relative_to(BASE_DIR).as_posix()
+
+    resolved_forbid_s1 = (
+        bool(req.forbid_story1_braces)
+        if req.forbid_story1_braces is not None
+        else bool(
+            req.building.get(
+                "has_open_ground_floor", req.building.get("soft_story", False)
+            )
+        )
+    )
+    session_id = f"city_{safe_bid}_{uuid4().hex[:6]}"
+
+    result = await asyncio.to_thread(
+        _execute_quick_compare,
+        building=building_spec,
+        gm=gm,
+        session_id=session_id,
+        source_ifc_path=ifc_rel_path,
+        forbid_story1_braces=resolved_forbid_s1,
+        target_drift_pct=2.0,
+        max_base_shear_ratio=None,
+        site_class=resolved_site,
+        aftershock=False,
+        city_id=resolved_city_id,
+        risk_category="II",
+        masonry_infill=req.masonry_infill,
+        bcp_hazard=bcp_hazard,
+    )
+    result["ifc_path"] = ifc_rel_path
+    result["forbid_story1_braces"] = resolved_forbid_s1
+    return result
