@@ -56,6 +56,15 @@ html, body {
   position: fixed;
   inset: 0;
   z-index: 1;
+  opacity: 1;
+  transition: opacity 180ms ease;
+}
+
+#viewport-wrap.is-fading,
+#city-map-overlay.is-fading,
+.tier-fade-hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 #viewport {
@@ -1743,6 +1752,14 @@ html, body {
   z-index: 24;
   background: #BFD4EC;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity 180ms ease;
+}
+
+@starting-style {
+  #city-map-overlay:not(.hidden) {
+    opacity: 0;
+  }
 }
 
 #citymap-canvas {
@@ -1803,7 +1820,8 @@ html, body {
 }
 
 .cm-preset-btn,
-.cm-osm-toggle-btn {
+.cm-osm-toggle-btn,
+.cm-osm-sync-btn {
   border: 1px solid var(--border-control);
   background: var(--surface);
   color: var(--ink-secondary);
@@ -1817,14 +1835,32 @@ html, body {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
+.cm-osm-sync-btn {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+  background: #EFF6FF;
+}
+
 .cm-preset-btn:hover,
 .cm-osm-toggle-btn:hover {
   background: #F1F4F8;
   color: var(--ink);
 }
 
+.cm-osm-sync-btn:hover:not(:disabled) {
+  background: #DBEAFE;
+  border-color: var(--cobalt-bright);
+  color: var(--cobalt);
+}
+
+.cm-osm-sync-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .cm-preset-btn.active,
-.cm-osm-toggle-btn.active {
+.cm-osm-toggle-btn.active,
+.cm-osm-sync-btn.active {
   border-color: var(--cobalt);
   background: var(--cobalt);
   color: #FFFFFF;
@@ -2098,4 +2134,81 @@ html, body {
   .cm-right-rail {
     top: 164px;
   }
+}
+
+/* ==========================================================================
+   Step 15: Facade X-Ray Slider & Contextual Linked City Asset Banner
+   ========================================================================== */
+
+.viewport-toolbar {
+  max-width: calc(100vw - 692px);
+  flex-wrap: wrap;
+}
+
+.xray-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.xray-control .mono-xs {
+  font-weight: 600;
+}
+
+#val-facade-xray {
+  min-width: 28px;
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.city-link-banner {
+  margin: 10px 10px 2px;
+  padding: 9px 10px;
+  background: var(--emerald-bg);
+  border: 1px solid var(--emerald-border);
+  border-left: 3px solid #047857;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+#city-link-label {
+  font-weight: 700;
+  color: #047857;
+  letter-spacing: 0.03em;
+  line-height: 1.35;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.city-link-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.city-link-actions .btn {
+  border-radius: 4px;
+  text-align: center;
+}
+
+.btn-emerald {
+  background: #047857;
+  border-color: #065F46;
+  color: #FFFFFF;
+  border-radius: 4px;
+}
+
+.btn-emerald:hover:not(:disabled) {
+  background: #065F46;
 }

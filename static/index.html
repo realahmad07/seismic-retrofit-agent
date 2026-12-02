@@ -40,6 +40,7 @@
     </div>
     <button id="btn-stress-heatmap" class="heatmap-toggle active" type="button" title="Toggle live 3D member stress heatmap">Stress Heatmap</button>
     <button id="btn-bay-editor" class="heatmap-toggle" type="button" title="Toggle 3D Bay Click-to-Edit Sandbox">Bay Editor</button>
+    <label class="xray-control" title="Exterior Facade X-Ray Opacity"><span class="mono-xs">X-Ray</span><input id="inp-facade-xray" class="cad-slider" type="range" min="0" max="100" value="25" style="width:68px;" /><span id="val-facade-xray" class="mono-xs">25%</span></label>
   </div>
 
   <!-- Floating Bay Hover Tooltip (3D Bay Click-to-Edit) -->
@@ -153,6 +154,13 @@
 
   <!-- Left Architectural Control Rail -->
   <aside class="hud-rail hud-left hud-panel custom-scroll">
+    <div id="city-link-banner" class="city-link-banner hidden">
+      <div id="city-link-label" class="mono-xs">LINKED CITY ASSET: —</div>
+      <div class="city-link-actions">
+        <button id="btn-verify-sync-city" class="btn btn-emerald btn-compact" type="button">✓ Verify &amp; Sync to City Map</button>
+        <button id="btn-return-city-map" class="btn btn-secondary btn-compact" type="button">← Return to City Map</button>
+      </div>
+    </div>
     <div class="rail-section">
       <span class="section-label">STRUCTURE SOURCE</span>
       <div class="segmented segmented-3" role="tablist">
@@ -730,6 +738,7 @@
           <button id="btn-cm-fetch-osm" class="btn btn-primary btn-compact" type="button">Fetch Live OSM</button>
         </div>
       </div>
+      <button id="btn-cm-sync-osm" class="cm-osm-sync-btn" type="button" title="Re-pull live Overpass OSM footprints on demand">Sync Real OSM</button>
     </div>
 
     <!-- Top-Right View Layer Controls -->

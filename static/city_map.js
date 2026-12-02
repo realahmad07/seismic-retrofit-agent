@@ -1,14 +1,27 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { getSharedFacadeTexture, isSharedFacadeTexture } from "/static/facade_textures.js";
 
 const USD_TO_PKR = 276.4;
+
+// Strict Z-fighting prevention elevations (world Y in meters)
+const ELEV = Object.freeze({
+  GROUND_PLANE: -0.08,
+  SATELLITE_TILE: -0.04,
+  ROAD: 0.01,
+  SIDEWALK_LAWN: 0.04,
+  BUILDING_BASE: 0.06,
+  BASE_RISK_RING: 0.14,
+  SELECTION_RING: 0.15,
+  ROOF_PROP_OFFSET: 0.02,
+});
 
 const STATUS_COLORS = {
   critical: { hex: 0xdc2626, css: "#DC2626", badge: "badge-fail", label: "CRITICAL RISK" },
   moderate: { hex: 0xd97706, css: "#D97706", badge: "badge-amber", label: "MODERATE RISK" },
   safe: { hex: 0x0f766e, css: "#0F766E", badge: "badge-pass", label: "SAFE" },
   funded: { hex: 0x059669, css: "#059669", badge: "badge-pass", label: "FUNDED RETROFIT" },
-  tier2_verified: { hex: 0x2563eb, css: "#2563EB", badge: "badge-cobalt", label: "TIER 2 VERIFIED (COBALT)" },
+  tier2_verified: { hex: 0x1d4ed8, css: "#1D4ED8", badge: "badge-cobalt", label: "TIER 2 VERIFIED (COBALT)" },
 };
 
 const state = {
@@ -22,7 +35,9 @@ const state = {
   filterMode: "all",
   layerMode: "facades", // "facades" | "risk"
   satGround: true,
+  satGroundEnabled: true,
   satTileLoaded: false,
+  customOsmMode: false,
   shakeActive: false,
   shakeTime: 0,
   tier2VerifiedIds: new Set(),
@@ -30,7 +45,9 @@ const state = {
   lastFrameMs: 0,
   triageDebounce: null,
   camFocusTarget: null,
+  camPosTarget: null,
 };
+window.cmState = state;
 
 const dom = {
   overlay: document.getElementById("city-map-overlay"),
@@ -42,6 +59,7 @@ const dom = {
   inpLat: document.getElementById("inp-cm-lat"),
   inpLon: document.getElementById("inp-cm-lon"),
   btnFetchOsm: document.getElementById("btn-cm-fetch-osm"),
+  btnSyncOsm: document.getElementById("btn-cm-sync-osm"),
   btnLayerFacades: document.getElementById("btn-cm-layer-facades"),
   btnLayerRisk: document.getElementById("btn-cm-layer-risk"),
   btnSatGround: document.getElementById("btn-cm-sat-ground"),
@@ -160,6 +178,8 @@ let controls = null;
 let sunLight = null;
 let groundMesh = null;
 let groundMat = null;
+let satTileMesh = null;
+let satTileMat = null;
 let cityGroup = null;
 let urbanPropsGroup = null;
 let satTileTexture = null;
@@ -167,12 +187,25 @@ let cadGroundTexture = null;
 
 const buildingEntries = new Map(); // id -> { data, swayPivot, wallMesh, edgesLine, ringMesh, selectionRing, roofMat, facadeMat, riskMat, ghostMat }
 const landmarkPins = new Map(); // id -> HTMLElement
-const facadeTexCache = new Map();
 const solarTexCache = { tex: null };
 const grassTexCache = { tex: null };
 
-const MAT_PLINTH = new THREE.MeshStandardMaterial({ color: 0xe2e6ec, roughness: 0.82, metalness: 0.04 });
-const MAT_ROOF_CONCRETE = new THREE.MeshStandardMaterial({ color: 0xd6dbe2, roughness: 0.85, metalness: 0.04 });
+const MAT_PLINTH = new THREE.MeshStandardMaterial({
+  color: 0xe2e6ec,
+  roughness: 0.82,
+  metalness: 0.04,
+  polygonOffset: true,
+  polygonOffsetFactor: 1,
+  polygonOffsetUnits: 1,
+});
+const MAT_ROOF_CONCRETE = new THREE.MeshStandardMaterial({
+  color: 0xd6dbe2,
+  roughness: 0.85,
+  metalness: 0.04,
+  polygonOffset: true,
+  polygonOffsetFactor: 1,
+  polygonOffsetUnits: 1,
+});
 const MAT_ROOF_PARAPET = new THREE.MeshStandardMaterial({ color: 0xcbd2dc, roughness: 0.72, metalness: 0.08 });
 const MAT_HVAC = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.48, metalness: 0.42 });
 const MAT_HVAC_GRILL = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.35 });
@@ -184,12 +217,84 @@ const MAT_ROAD_ASPHALT = new THREE.MeshStandardMaterial({
   metalness: 0.02,
   transparent: true,
   opacity: 0.92,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
 });
-const MAT_SIDEWALK = new THREE.MeshStandardMaterial({ color: 0xe1e6ec, roughness: 0.84, metalness: 0.02 });
-const MAT_LANE_MARK = new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.82 });
-const MAT_PLAZA = new THREE.MeshStandardMaterial({ color: 0xe3dcd2, roughness: 0.82, metalness: 0.02 });
+const MAT_SIDEWALK = new THREE.MeshStandardMaterial({
+  color: 0xe1e6ec,
+  roughness: 0.84,
+  metalness: 0.02,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+});
+const MAT_LANE_MARK = new THREE.MeshBasicMaterial({
+  color: 0xf8fafc,
+  transparent: true,
+  opacity: 0.82,
+  depthWrite: false,
+  polygonOffset: true,
+  polygonOffsetFactor: -3,
+  polygonOffsetUnits: -3,
+});
+const MAT_PLAZA = new THREE.MeshStandardMaterial({
+  color: 0xe3dcd2,
+  roughness: 0.82,
+  metalness: 0.02,
+  polygonOffset: true,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+});
 const MAT_INK_EDGE = new THREE.LineBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.44 });
 const MAT_INK_EDGE_DIM = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.16 });
+
+const SHARED_MATERIALS = new Set([
+  MAT_PLINTH,
+  MAT_ROOF_CONCRETE,
+  MAT_ROOF_PARAPET,
+  MAT_HVAC,
+  MAT_HVAC_GRILL,
+  MAT_WATER_TANK,
+  MAT_SOLAR_FRAME,
+  MAT_ROAD_ASPHALT,
+  MAT_SIDEWALK,
+  MAT_LANE_MARK,
+  MAT_PLAZA,
+  MAT_INK_EDGE,
+  MAT_INK_EDGE_DIM,
+]);
+
+function disposeObjectTree(root) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (obj.geometry && typeof obj.geometry.dispose === "function") {
+      obj.geometry.dispose();
+    }
+    if (obj.material) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat || SHARED_MATERIALS.has(mat)) continue;
+        const map = mat.map;
+        if (
+          map &&
+          !isSharedFacadeTexture(map) &&
+          map !== solarTexCache.tex &&
+          map !== grassTexCache.tex &&
+          map !== cadGroundTexture &&
+          map !== satTileTexture &&
+          typeof map.dispose === "function"
+        ) {
+          map.dispose();
+        }
+        if (typeof mat.dispose === "function") {
+          mat.dispose();
+        }
+      }
+    }
+  });
+  root.clear();
+}
 
 function createSkyDomeTexture() {
   const c = document.createElement("canvas");
@@ -311,206 +416,162 @@ function getSolarPanelTexture() {
 }
 
 // ---------------------------------------------------------------------------
-// 5 Procedural Architectural Canvas Facade Textures (Normalized v=0..1)
+// Single-Source-of-Truth Cell-Mask Geometry (matches Tier 2 bay extrusion)
 // ---------------------------------------------------------------------------
-function getFacadeTexture(style, rawStories) {
-  const stories = Math.max(2, Math.min(8, Math.round(rawStories || 3)));
-  const key = `${style || "residential_block"}_${stories}`;
-  if (facadeTexCache.has(key)) return facadeTexCache.get(key);
+function resolveBuildingStoryHeights(b) {
+  if (Array.isArray(b?.story_heights) && b.story_heights.length > 0) {
+    return b.story_heights.map((h) => Math.max(0.5, Number(h || 3.2)));
+  }
+  const n = Math.max(1, Math.round(Number(b?.stories || 3)));
+  const total = Number(b?.height_m || Math.max(6.5, n * 3.3));
+  const avg = total / n;
+  return Array.from({ length: n }, () => avg);
+}
 
-  const W = 256;
-  const H = 512;
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d");
+function createCellMaskBuildingGeometry(b, storyHeights, totalHeightM) {
+  const mask = b?.cell_mask;
+  if (!Array.isArray(mask) || mask.length === 0 || !Array.isArray(mask[0]) || mask[0].length === 0) {
+    return null;
+  }
+  const ny = mask.length;
+  const nx = mask[0].length;
+  const bayW = Number(b.bay_w || 0);
+  const bayD = Number(b.bay_d || 0);
+  if (!(bayW > 0) || !(bayD > 0)) return null;
 
-  const styles = {
-    modern_glass: {
-      wall: "#2B4C6F",
-      spandrel: "#1E293B",
-      glassTop: "#60A5FA",
-      glassBot: "#1E3A5F",
-      mullion: "#CBD5E1",
-      lobby: "#38BDF8",
-      parapet: "#E2E8F0",
-    },
-    university_campus: {
-      wall: "#D9C3A5",
-      brick: "#C68358",
-      mullion: "#F1ECE4",
-      glassTop: "#475569",
-      glassBot: "#1E293B",
-      plinth: "#94A3B8",
-      parapet: "#EDE7DC",
-    },
-    soft_story_plaza: {
-      wall: "#D5CFC4",
-      spandrel: "#B8B0A2",
-      glassTop: "#3B556E",
-      glassBot: "#1E293B",
-      signBand: "#1D4ED8",
-      pilotisVoid: "#171D26",
-      col: "#CBD5E1",
-      parapet: "#E2DED6",
-    },
-    civic_clinic: {
-      wall: "#F1F5F9",
-      accent: "#0284C7",
-      cross: "#DC2626",
-      glassTop: "#38BDF8",
-      glassBot: "#1E3A5F",
-      plinth: "#CBD5E1",
-      parapet: "#FFFFFF",
-    },
-    residential_block: {
-      wall: "#E3D6C3",
-      balcony: "#C4B5A0",
-      glassTop: "#475569",
-      glassBot: "#1E293B",
-      plinth: "#A89F91",
-      parapet: "#EFE8DC",
-    },
+  const activeCells = [];
+  const activeSet = new Set();
+  for (let iy = 0; iy < ny; iy++) {
+    for (let ix = 0; ix < nx; ix++) {
+      if (Number(mask[iy]?.[ix] || 0) !== 0) {
+        activeCells.push([iy, ix]);
+        activeSet.add(`${iy},${ix}`);
+      }
+    }
+  }
+  if (!activeCells.length) return null;
+
+  const isCellActive = (iy, ix) => activeSet.has(`${iy},${ix}`);
+
+  // Compute active-cell centroid in local unrotated grid space so pivot aligns exactly with centroid_m
+  let sumCx = 0;
+  let sumCz = 0;
+  for (const [iy, ix] of activeCells) {
+    sumCx += (ix + 0.5 - nx * 0.5) * bayW;
+    sumCz += (iy + 0.5 - ny * 0.5) * bayD;
+  }
+  const localCx = sumCx / activeCells.length;
+  const localCz = sumCz / activeCells.length;
+
+  const rotRad = Number(b.rotation_rad || 0);
+  const cosR = Math.cos(rotRad);
+  const sinR = Math.sin(rotRad);
+
+  const cornerXZ = (gx, gy) => {
+    const dx = (gx - nx * 0.5) * bayW - localCx;
+    const dz = (gy - ny * 0.5) * bayD - localCz;
+    return [dx * cosR - dz * sinR, dx * sinR + dz * cosR];
   };
 
-  const s = styles[style] || styles.residential_block;
-  const floorH = H / stories;
-  // Note: canvas Y=0 is TOP (v=1 roof), canvas Y=H is BOTTOM (v=0 ground)
-  ctx.fillStyle = s.wall;
-  ctx.fillRect(0, 0, W, H);
+  const positions = [];
+  const uvs = [];
+  const capIndices = [];
+  const wallIndices = [];
+  let vertCount = 0;
 
-  for (let fl = 0; fl < stories; fl++) {
-    // fl=0 is ground floor at bottom of canvas
-    const yBottom = H - fl * floorH;
-    const yTop = yBottom - floorH;
-    const isGround = fl === 0;
+  const pushQuad = (targetIndices, p0, p1, p2, p3, uv0, uv1, uv2, uv3) => {
+    const base = vertCount;
+    positions.push(
+      p0[0], p0[1], p0[2],
+      p1[0], p1[1], p1[2],
+      p2[0], p2[1], p2[2],
+      p3[0], p3[1], p3[2]
+    );
+    uvs.push(uv0[0], uv0[1], uv1[0], uv1[1], uv2[0], uv2[1], uv3[0], uv3[1]);
+    targetIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    vertCount += 4;
+  };
 
-    if (style === "modern_glass") {
-      const grad = ctx.createLinearGradient(0, yTop, 0, yBottom);
-      grad.addColorStop(0, isGround ? "#93C5FD" : s.glassTop);
-      grad.addColorStop(1, isGround ? "#1D4ED8" : s.glassBot);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, yTop, W, floorH);
+  // Roof & floor caps per active bay cell (group 0)
+  for (const [iy, ix] of activeCells) {
+    const [x00, z00] = cornerXZ(ix, iy);
+    const [x10, z10] = cornerXZ(ix + 1, iy);
+    const [x11, z11] = cornerXZ(ix + 1, iy + 1);
+    const [x01, z01] = cornerXZ(ix, iy + 1);
 
-      // Horizontal spandrel beam
-      ctx.fillStyle = s.spandrel;
-      ctx.fillRect(0, yTop, W, floorH * (isGround ? 0.14 : 0.24));
+    // Top roof cap (+Y normal: p00 -> p01 -> p11 -> p10)
+    pushQuad(
+      capIndices,
+      [x00, totalHeightM, z00],
+      [x01, totalHeightM, z01],
+      [x11, totalHeightM, z11],
+      [x10, totalHeightM, z10],
+      [ix / nx, iy / ny],
+      [ix / nx, (iy + 1) / ny],
+      [(ix + 1) / nx, (iy + 1) / ny],
+      [(ix + 1) / nx, iy / ny]
+    );
 
-      // Vertical silver mullions (4 bays across width)
-      ctx.fillStyle = s.mullion;
-      for (let b = 0; b <= 4; b++) {
-        const x = (b * W) / 4;
-        ctx.fillRect(Math.max(0, x - 2), yTop, 4, floorH);
-      }
-      if (isGround) {
-        // Double-height lobby transom
-        ctx.fillStyle = "rgba(255,255,255,0.28)";
-        ctx.fillRect(8, yTop + floorH * 0.25, W - 16, floorH * 0.68);
-      }
-    } else if (style === "university_campus") {
-      ctx.fillStyle = isGround ? s.plinth : fl % 2 === 0 ? s.wall : s.brick;
-      ctx.fillRect(0, yTop, W, floorH);
+    // Bottom cap (-Y normal: p00 -> p10 -> p11 -> p01)
+    pushQuad(
+      capIndices,
+      [x00, 0, z00],
+      [x10, 0, z10],
+      [x11, 0, z11],
+      [x01, 0, z01],
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1]
+    );
+  }
 
-      // Rhythmic concrete sun-breaker fins + deep recessed windows
-      const cols = 4;
-      const bayW = W / cols;
-      for (let b = 0; b < cols; b++) {
-        const bx = b * bayW;
-        ctx.fillStyle = s.mullion;
-        ctx.fillRect(bx, yTop, 10, floorH);
-        const g = ctx.createLinearGradient(0, yTop + floorH * 0.24, 0, yBottom - floorH * 0.16);
-        g.addColorStop(0, s.glassBot);
-        g.addColorStop(1, s.glassTop);
-        ctx.fillStyle = g;
-        ctx.fillRect(bx + 12, yTop + floorH * 0.24, bayW - 20, floorH * (isGround ? 0.68 : 0.56));
-      }
-      ctx.fillStyle = "#EFEAE2";
-      ctx.fillRect(0, yTop, W, floorH * 0.15);
-    } else if (style === "soft_story_plaza") {
-      if (isGround) {
-        // Open soft-story pilotis / retail void with exposed columns
-        ctx.fillStyle = s.pilotisVoid;
-        ctx.fillRect(0, yTop, W, floorH);
-        ctx.fillStyle = s.signBand;
-        ctx.fillRect(0, yTop, W, floorH * 0.18);
-        ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
-        ctx.fillRect(14, yTop + floorH * 0.05, W - 28, floorH * 0.07);
-        // Exposed slender ground RC columns
-        ctx.fillStyle = s.col;
-        for (let b = 0; b <= 3; b++) {
-          const cx = b === 3 ? W - 14 : b * (W / 3);
-          ctx.fillRect(cx, yTop + floorH * 0.18, 14, floorH * 0.82);
-        }
-      } else {
-        ctx.fillStyle = s.wall;
-        ctx.fillRect(0, yTop, W, floorH);
-        ctx.fillStyle = s.spandrel;
-        ctx.fillRect(0, yBottom - floorH * 0.2, W, floorH * 0.2);
-        // Continuous ribbon windows
-        ctx.fillStyle = s.glassBot;
-        ctx.fillRect(10, yTop + floorH * 0.22, W - 20, floorH * 0.52);
-        ctx.fillStyle = s.glassTop;
-        ctx.fillRect(10, yTop + floorH * 0.22, W - 20, floorH * 0.18);
-        // Vertical window dividers
-        ctx.fillStyle = s.wall;
-        for (let b = 1; b < 4; b++) {
-          ctx.fillRect((b * W) / 4 - 3, yTop + floorH * 0.22, 6, floorH * 0.52);
-        }
-      }
-    } else if (style === "civic_clinic") {
-      ctx.fillStyle = isGround ? s.plinth : s.wall;
-      ctx.fillRect(0, yTop, W, floorH);
-      // Clean civic teal header stripe
-      ctx.fillStyle = s.accent;
-      ctx.fillRect(0, yTop, W, floorH * (isGround ? 0.22 : 0.12));
+  // Story elevation intervals matching story_heights
+  const zLevels = [0];
+  for (const sh of storyHeights) {
+    zLevels.push(zLevels[zLevels.length - 1] + sh);
+  }
+  const storiesCount = storyHeights.length;
 
-      const cols = 4;
-      const bayW = W / cols;
-      for (let b = 0; b < cols; b++) {
-        const bx = b * bayW;
-        ctx.fillStyle = s.glassBot;
-        ctx.fillRect(bx + 10, yTop + floorH * 0.3, bayW - 20, floorH * 0.48);
-        ctx.fillStyle = "rgba(255,255,255,0.22)";
-        ctx.fillRect(bx + 12, yTop + floorH * 0.32, bayW - 24, floorH * 0.12);
-      }
-      if (isGround) {
-        // Subtle emergency red cross emblem
-        ctx.fillStyle = s.cross;
-        ctx.fillRect(W * 0.5 - 3, yTop + floorH * 0.04, 6, floorH * 0.14);
-        ctx.fillRect(W * 0.5 - 10, yTop + floorH * 0.09, 20, floorH * 0.05);
-      }
-    } else {
-      // residential_block
-      ctx.fillStyle = isGround ? s.plinth : s.wall;
-      ctx.fillRect(0, yTop, W, floorH);
-      ctx.fillStyle = s.balcony;
-      ctx.fillRect(0, yBottom - floorH * 0.18, W, floorH * 0.18);
+  // Exposed exterior bay walls per story (group 1) with normalized per-bay u=0..1 and per-story v=s/N..(s+1)/N
+  for (const [iy, ix] of activeCells) {
+    const exposedEdges = [];
+    if (!isCellActive(iy - 1, ix)) exposedEdges.push([cornerXZ(ix + 1, iy), cornerXZ(ix, iy)]); // North (-Z)
+    if (!isCellActive(iy, ix + 1)) exposedEdges.push([cornerXZ(ix + 1, iy + 1), cornerXZ(ix + 1, iy)]); // East (+X)
+    if (!isCellActive(iy + 1, ix)) exposedEdges.push([cornerXZ(ix, iy + 1), cornerXZ(ix + 1, iy + 1)]); // South (+Z)
+    if (!isCellActive(iy, ix - 1)) exposedEdges.push([cornerXZ(ix, iy), cornerXZ(ix, iy + 1)]); // West (-X)
 
-      const cols = 3;
-      const bayW = W / cols;
-      for (let b = 0; b < cols; b++) {
-        const bx = b * bayW;
-        ctx.fillStyle = s.glassBot;
-        ctx.fillRect(bx + 14, yTop + floorH * 0.24, bayW - 28, floorH * 0.52);
-        // Window frame & balcony railing hint
-        ctx.strokeStyle = "#F8FAFC";
-        ctx.lineWidth = 2;
-        ctx.strokeRect(bx + 14, yTop + floorH * 0.24, bayW - 28, floorH * 0.52);
+    for (const [aXZ, bXZ] of exposedEdges) {
+      for (let s = 0; s < storiesCount; s++) {
+        const y0 = zLevels[s];
+        const y1 = zLevels[s + 1];
+        const v0 = s / storiesCount;
+        const v1 = (s + 1) / storiesCount;
+        pushQuad(
+          wallIndices,
+          [aXZ[0], y0, aXZ[1]],
+          [bXZ[0], y0, bXZ[1]],
+          [bXZ[0], y1, bXZ[1]],
+          [aXZ[0], y1, aXZ[1]],
+          [0, v0],
+          [1, v0],
+          [1, v1],
+          [0, v1]
+        );
       }
     }
   }
 
-  // Crisp roof cornice line at top of canvas (v=1)
-  ctx.fillStyle = s.parapet || "#E2E8F0";
-  ctx.fillRect(0, 0, W, 10);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  facadeTexCache.set(key, tex);
-  return tex;
+  const allIndices = capIndices.concat(wallIndices);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(allIndices);
+  geo.clearGroups();
+  geo.addGroup(0, capIndices.length, 0);
+  geo.addGroup(capIndices.length, wallIndices.length, 1);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 // ---------------------------------------------------------------------------
@@ -607,6 +668,9 @@ function createBaseRingMesh(polyM, cx, cz, scaleOut, y, colorHex, opacity = 0.85
     color: colorHex,
     transparent: true,
     opacity,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   return new THREE.Line(geo, mat);
 }
@@ -618,7 +682,8 @@ function addRooftopProps(swayPivot, b, cx, cz, heightM) {
   const footprint = b.footprint_m || [];
   if (footprint.length < 3) return;
   const propsGroup = new THREE.Group();
-  propsGroup.position.set(0, heightM, 0);
+  // Relative to swayPivot (at ELEV.BUILDING_BASE), sits at buildingBase + heightM + 0.02
+  propsGroup.position.set(0, heightM + ELEV.ROOF_PROP_OFFSET, 0);
 
   // 1. Crisp 3D parapet rim along perimeter edges
   for (let i = 0; i < footprint.length; i++) {
@@ -740,7 +805,7 @@ function addRooftopProps(swayPivot, b, cx, cz, heightM) {
 // Roads, Parks, Sidewalks, Multi-Tone Trees & Boulevard Lampposts
 // ---------------------------------------------------------------------------
 function buildUrbanEnvironment(sceneData) {
-  urbanPropsGroup.clear();
+  disposeObjectTree(urbanPropsGroup);
 
   const parks = sceneData.parks_m || [];
   const roads = sceneData.roads_m || [];
@@ -752,11 +817,14 @@ function buildUrbanEnvironment(sceneData) {
       (bx) => x >= bx.minX - pad && x <= bx.maxX + pad && z >= bx.minZ - pad && z <= bx.maxZ + pad
     );
 
-  // 1. Parks, lawns & paved civic plazas
+  // 1. Parks, lawns & paved civic plazas (top surface at ELEV.SIDEWALK_LAWN = 0.04)
   const grassMat = new THREE.MeshStandardMaterial({
     map: getGrassTexture(),
     roughness: 0.9,
     metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 
   const treePositions = [];
@@ -764,12 +832,20 @@ function buildUrbanEnvironment(sceneData) {
     const poly = park.polygon_m || [];
     if (poly.length < 3) continue;
     const isPlaza = park.kind === "plaza";
-    const slabGeo = createPolygonSlabGeometry(poly, 0.14, 0.0, 1.0);
+    const slabGeo = createPolygonSlabGeometry(poly, ELEV.SIDEWALK_LAWN, 0.0, 1.0);
     const slab = new THREE.Mesh(slabGeo, isPlaza ? MAT_PLAZA : grassMat);
     slab.receiveShadow = true;
     urbanPropsGroup.add(slab);
 
-    const curbLine = createBaseRingMesh(poly, 0, 0, 1.0, 0.15, isPlaza ? 0x94a3b8 : 0x64748b, 0.45);
+    const curbLine = createBaseRingMesh(
+      poly,
+      0,
+      0,
+      1.0,
+      ELEV.SIDEWALK_LAWN + 0.005,
+      isPlaza ? 0x94a3b8 : 0x64748b,
+      0.45
+    );
     urbanPropsGroup.add(curbLine);
 
     if (!isPlaza) {
@@ -787,7 +863,7 @@ function buildUrbanEnvironment(sceneData) {
     }
   }
 
-  // 2. Roads, raised sidewalks, dashed lane dividers, crosswalks & lampposts
+  // 2. Roads (y = 0.01), flanking raised sidewalks (y = 0.04), lane dividers & lampposts
   const lampPositions = [];
   const roadAsphaltMat = MAT_ROAD_ASPHALT.clone();
   roadAsphaltMat.opacity = state.satGround && state.satTileLoaded ? 0.56 : 0.95;
@@ -807,37 +883,46 @@ function buildUrbanEnvironment(sceneData) {
       const angle = -Math.atan2(dz, dx);
       const mx = (x1 + x2) * 0.5;
       const mz = (z1 + z2) * 0.5;
-
-      // Raised concrete sidewalk apron under road
-      const sidewalkMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(len, 0.08, widthM + 3.6),
-        MAT_SIDEWALK
-      );
-      sidewalkMesh.position.set(mx, 0.04, mz);
-      sidewalkMesh.rotation.y = angle;
-      sidewalkMesh.receiveShadow = true;
-      urbanPropsGroup.add(sidewalkMesh);
-
-      // Asphalt carriageway
-      const roadMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(len, 0.09, widthM),
-        roadAsphaltMat
-      );
-      roadMesh.position.set(mx, 0.05, mz);
-      roadMesh.rotation.y = angle;
-      roadMesh.receiveShadow = true;
-      urbanPropsGroup.add(roadMesh);
-
-      // Dashed white center divider
       const ux = dx / len;
       const uz = dz / len;
       const nx = -uz;
       const nz = ux;
+
+      // Raised concrete sidewalks flanking both edges of road (top strictly at ELEV.SIDEWALK_LAWN = 0.04)
+      const sidewalkW = 1.8;
+      const sidewalkOffset = widthM * 0.5 + sidewalkW * 0.5;
+      for (const sideSign of [-1, 1]) {
+        const sidewalkMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(len, ELEV.SIDEWALK_LAWN, sidewalkW),
+          MAT_SIDEWALK
+        );
+        sidewalkMesh.position.set(
+          mx + nx * (sideSign * sidewalkOffset),
+          ELEV.SIDEWALK_LAWN * 0.5,
+          mz + nz * (sideSign * sidewalkOffset)
+        );
+        sidewalkMesh.rotation.y = angle;
+        sidewalkMesh.receiveShadow = true;
+        urbanPropsGroup.add(sidewalkMesh);
+      }
+
+      // Asphalt carriageway strictly at ELEV.ROAD = 0.01
+      const roadMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(len, widthM),
+        roadAsphaltMat
+      );
+      roadMesh.rotation.x = -Math.PI / 2;
+      roadMesh.rotation.z = angle;
+      roadMesh.position.set(mx, ELEV.ROAD, mz);
+      roadMesh.receiveShadow = true;
+      urbanPropsGroup.add(roadMesh);
+
+      // Dashed white center divider (coplanar decal with polygonOffset)
       for (let d = 8; d < len - 8; d += 12) {
         const dash = new THREE.Mesh(new THREE.PlaneGeometry(5.0, 0.26), MAT_LANE_MARK);
         dash.rotation.x = -Math.PI / 2;
         dash.rotation.z = angle;
-        dash.position.set(x1 + ux * d, 0.102, z1 + uz * d);
+        dash.position.set(x1 + ux * d, ELEV.ROAD + 0.004, z1 + uz * d);
         urbanPropsGroup.add(dash);
       }
 
@@ -851,7 +936,7 @@ function buildUrbanEnvironment(sceneData) {
           const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.8, 0.6), MAT_LANE_MARK);
           stripe.rotation.x = -Math.PI / 2;
           stripe.rotation.z = angle;
-          stripe.position.set(cx + nx * offset, 0.103, cz + nz * offset);
+          stripe.position.set(cx + nx * offset, ELEV.ROAD + 0.005, cz + nz * offset);
           urbanPropsGroup.add(stripe);
         }
       }
@@ -985,6 +1070,10 @@ function initThreeScene() {
   controls.minDistance = 28;
   controls.maxDistance = 540;
   controls.target.set(0, 6, 0);
+  controls.addEventListener("start", () => {
+    state.camFocusTarget = null;
+    state.camPosTarget = null;
+  });
 
   // Sunlit Hemisphere + Warm Key Sunlight (2048x2048 PCFSoftShadowMap)
   scene.add(new THREE.HemisphereLight(0xf4f8ff, 0xd6d1c8, 1.05));
@@ -1015,9 +1104,24 @@ function initThreeScene() {
   });
   groundMesh = new THREE.Mesh(new THREE.PlaneGeometry(560, 560), groundMat);
   groundMesh.rotation.x = -Math.PI / 2;
-  groundMesh.position.y = -0.02;
+  groundMesh.position.y = ELEV.GROUND_PLANE;
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
+
+  satTileMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  satTileMesh = new THREE.Mesh(new THREE.PlaneGeometry(560, 560), satTileMat);
+  satTileMesh.rotation.x = -Math.PI / 2;
+  satTileMesh.position.y = ELEV.SATELLITE_TILE;
+  satTileMesh.receiveShadow = true;
+  satTileMesh.visible = false;
+  scene.add(satTileMesh);
 
   urbanPropsGroup = new THREE.Group();
   scene.add(urbanPropsGroup);
@@ -1033,6 +1137,7 @@ function handleResize() {
   if (!renderer || !camera) return;
   const w = window.innerWidth;
   const h = window.innerHeight;
+  renderer.setScissorTest(false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
@@ -1041,6 +1146,7 @@ function handleResize() {
 
 async function loadGroundTile(lat, lon) {
   state.satTileLoaded = false;
+  if (satTileMesh) satTileMesh.visible = false;
   if (!groundMat) return;
 
   if (!state.satGround || lat == null || lon == null) {
@@ -1062,25 +1168,28 @@ async function loadGroundTile(lat, lon) {
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(imgUrl);
-      if (!state.satGround || !groundMat) return;
+      if (!state.satGround || !satTileMat || !satTileMesh) return;
       if (satTileTexture) satTileTexture.dispose();
       const tex = new THREE.Texture(img);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 8;
       tex.needsUpdate = true;
       satTileTexture = tex;
-      groundMat.map = tex;
-      groundMat.needsUpdate = true;
+      satTileMat.map = tex;
+      satTileMat.needsUpdate = true;
+      satTileMesh.visible = true;
       state.satTileLoaded = true;
       if (state.sceneData) buildUrbanEnvironment(state.sceneData);
     };
     img.onerror = () => {
       URL.revokeObjectURL(imgUrl);
+      if (satTileMesh) satTileMesh.visible = false;
       groundMat.map = createCadGroundTexture();
       groundMat.needsUpdate = true;
     };
     img.src = imgUrl;
   } catch {
+    if (satTileMesh) satTileMesh.visible = false;
     groundMat.map = createCadGroundTexture();
     groundMat.needsUpdate = true;
   }
@@ -1090,7 +1199,7 @@ async function loadGroundTile(lat, lon) {
 // Build 3D Buildings & Landmark Pins
 // ---------------------------------------------------------------------------
 function rebuildCityBuildings(sceneData) {
-  cityGroup.clear();
+  disposeObjectTree(cityGroup);
   buildingEntries.clear();
   if (dom.pinsWrap) dom.pinsWrap.innerHTML = "";
   landmarkPins.clear();
@@ -1105,36 +1214,42 @@ function rebuildCityBuildings(sceneData) {
     const bounds = polyBounds(footprint);
     const cx = Number(b.centroid_m?.[0] ?? bounds.cx);
     const cz = Number(b.centroid_m?.[1] ?? bounds.cz);
-    const heightM = Number(b.height_m || Math.max(6.5, (b.stories || 3) * 3.3));
+    const storyHeights = resolveBuildingStoryHeights(b);
+    const heightM = storyHeights.reduce((acc, h) => acc + h, 0);
     const st = getEffectiveStatus(b);
     const stMeta = STATUS_COLORS[st] || STATUS_COLORS.safe;
 
-    // Fixed concrete sidewalk plinth beneath each building
-    const plinthGeo = createPolygonSlabGeometry(footprint, 0.2, 0.0, 1.045);
+    // Fixed concrete sidewalk plinth beneath each building (top at ELEV.BUILDING_BASE = 0.06)
+    const plinthGeo = createPolygonSlabGeometry(footprint, ELEV.BUILDING_BASE, 0.0, 1.045);
     const plinthMesh = new THREE.Mesh(plinthGeo, MAT_PLINTH);
     plinthMesh.receiveShadow = true;
     cityGroup.add(plinthMesh);
 
-    // Base glowing risk ring around building plinth
-    const ringMesh = createBaseRingMesh(footprint, cx, cz, 1.075, 0.23, stMeta.hex, 0.9);
+    // Base glowing risk ring around building plinth (y = 0.14)
+    const ringMesh = createBaseRingMesh(footprint, cx, cz, 1.075, ELEV.BASE_RISK_RING, stMeta.hex, 0.9);
     cityGroup.add(ringMesh);
 
-    // Selection cobalt highlight ring
-    const selectionRing = createBaseRingMesh(footprint, cx, cz, 1.12, 0.26, 0x2563eb, 0.95);
+    // Selection cobalt highlight ring (y = 0.15)
+    const selectionRing = createBaseRingMesh(footprint, cx, cz, 1.12, ELEV.SELECTION_RING, 0x2563eb, 0.95);
     selectionRing.visible = false;
     cityGroup.add(selectionRing);
 
-    // Sway pivot anchored at (cx, 0, cz) so SHAKE CITY tilts cleanly around base centroid
+    // Sway pivot anchored at (cx, ELEV.BUILDING_BASE, cz) so SHAKE CITY tilts cleanly around base centroid
     const swayPivot = new THREE.Group();
-    swayPivot.position.set(cx, 0, cz);
+    swayPivot.position.set(cx, ELEV.BUILDING_BASE, cz);
     cityGroup.add(swayPivot);
 
-    const geo = createNormalizedBuildingGeometry(footprint, heightM, cx, cz);
-    const facadeTex = getFacadeTexture(b.facade_style, b.stories);
+    const isRawOsm = String(b.id || "").startsWith("osm_");
+    const cellMaskGeo = !isRawOsm ? createCellMaskBuildingGeometry(b, storyHeights, heightM) : null;
+    const geo = cellMaskGeo || createNormalizedBuildingGeometry(footprint, heightM, cx, cz);
+    const facadeTex = getSharedFacadeTexture(b.facade_style, THREE, storyHeights.length);
     const facadeMat = new THREE.MeshStandardMaterial({
       map: facadeTex,
       roughness: b.facade_style === "modern_glass" ? 0.28 : 0.72,
       metalness: b.facade_style === "modern_glass" ? 0.35 : 0.06,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const riskMat = new THREE.MeshStandardMaterial({
       color: stMeta.hex,
@@ -1142,6 +1257,9 @@ function rebuildCityBuildings(sceneData) {
       emissiveIntensity: st === "critical" ? 0.16 : 0.08,
       roughness: 0.55,
       metalness: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const ghostMat = new THREE.MeshStandardMaterial({
       color: 0xcbd5e1,
@@ -1229,13 +1347,40 @@ function applyBuildingVisualStates() {
     if (pin) {
       pin.classList.toggle("active", isSelected);
       pin.style.borderLeftColor = stMeta.css;
+      if (st === "tier2_verified") {
+        pin.classList.add("tier2-verified");
+        pin.innerHTML = `${escapeHtml(b.name || b.id)} <span class="micro-badge badge-cobalt" style="margin-left:5px;font-size:9px;padding:1px 5px;vertical-align:middle;">TIER 2 VERIFIED (COBALT)</span>`;
+      } else {
+        pin.classList.remove("tier2-verified");
+        pin.textContent = b.name || b.id;
+      }
     }
   }
   projectLandmarkPins();
 }
 
+function ensureLandmarkPin(b, entry) {
+  if (!b || !entry || !dom.pinsWrap || landmarkPins.has(b.id)) return;
+  const pin = document.createElement("button");
+  pin.type = "button";
+  pin.className = "cm-landmark-pin";
+  pin.dataset.buildingId = b.id;
+  pin.textContent = b.name || b.id;
+  pin.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    selectBuilding(b.id, true);
+  });
+  dom.pinsWrap.appendChild(pin);
+  landmarkPins.set(b.id, pin);
+}
+
 function projectLandmarkPins() {
-  if (!camera || !dom.pinsWrap || !state.active) return;
+  if (!state.active || !camera || !dom.pinsWrap) {
+    for (const pin of landmarkPins.values()) {
+      pin.classList.add("hidden");
+    }
+    return;
+  }
   const w = window.innerWidth;
   const h = window.innerHeight;
   const tmpVec = new THREE.Vector3();
@@ -1246,18 +1391,16 @@ function projectLandmarkPins() {
       pin.classList.add("hidden");
       continue;
     }
-    tmpVec.set(entry.cx, entry.heightM + 3.4, entry.cz);
+    tmpVec.set(entry.cx, ELEV.BUILDING_BASE + entry.heightM + 3.4, entry.cz);
     tmpVec.project(camera);
     if (tmpVec.z > 1.0 || tmpVec.z < -1.0) {
       pin.classList.add("hidden");
       continue;
     }
-    const sx = (tmpVec.x * 0.5 + 0.5) * w;
-    const sy = (-tmpVec.y * 0.5 + 0.5) * h;
-    if (sx < 312 || sx > w - 336 || sy < 118 || sy > h - 18) {
-      pin.classList.add("hidden");
-      continue;
-    }
+    const rawX = (tmpVec.x * 0.5 + 0.5) * w;
+    const rawY = (-tmpVec.y * 0.5 + 0.5) * h;
+    const sx = Math.max(16, Math.min(w - 16, rawX));
+    const sy = Math.max(64, Math.min(h - 24, rawY));
     pin.classList.remove("hidden");
     pin.style.left = `${sx.toFixed(1)}px`;
     pin.style.top = `${sy.toFixed(1)}px`;
@@ -1317,6 +1460,71 @@ function renderKpis(summary) {
   }
 }
 
+function recomputeDistrictSummary() {
+  const buildings = state.buildings || [];
+  const n = buildings.length;
+  const funded = buildings.filter((b) => Boolean(b.funded || b.status === "funded" || b.tier2_verified));
+  const funded_count = funded.length;
+  const critical_count = buildings.filter((b) => b.status === "critical").length;
+  const moderate_count = buildings.filter((b) => b.status === "moderate").length;
+  const safe_count = buildings.filter((b) => b.status === "safe").length;
+
+  const totalOcc = buildings.reduce((acc, b) => acc + Math.max(0, Number(b.occupants || 0)), 0);
+  let riskBefore = 0;
+  let riskAfter = 0;
+  if (totalOcc > 0) {
+    for (const b of buildings) {
+      const occ = Math.max(0, Number(b.occupants || 0));
+      const pBase = Number(b.collapse_prob_pct || 0);
+      const pRetro = b.retrofit_collapse_prob_pct != null ? Number(b.retrofit_collapse_prob_pct) : pBase;
+      const isFunded = Boolean(b.funded || b.status === "funded" || b.tier2_verified);
+      riskBefore += pBase * occ;
+      riskAfter += (isFunded ? pRetro : pBase) * occ;
+    }
+    riskBefore /= totalOcc;
+    riskAfter /= totalOcc;
+  } else if (n > 0) {
+    for (const b of buildings) {
+      const pBase = Number(b.collapse_prob_pct || 0);
+      const pRetro = b.retrofit_collapse_prob_pct != null ? Number(b.retrofit_collapse_prob_pct) : pBase;
+      const isFunded = Boolean(b.funded || b.status === "funded" || b.tier2_verified);
+      riskBefore += pBase;
+      riskAfter += isFunded ? pRetro : pBase;
+    }
+    riskBefore /= n;
+    riskAfter /= n;
+  }
+
+  const allocated_usd = Number(funded.reduce((acc, b) => acc + Number(b.retrofit_cost_usd || 0), 0).toFixed(2));
+  const lives_protected = Number(funded.reduce((acc, b) => acc + Number(b.lives_saved || 0), 0).toFixed(1));
+  const loss_avoided_usd = Number(funded.reduce((acc, b) => acc + Number(b.loss_avoided_usd || 0), 0).toFixed(2));
+  const roi_multiple = funded_count > 0 ? Number((loss_avoided_usd / Math.max(allocated_usd, 1.0)).toFixed(2)) : 0.0;
+
+  const prevSummary = state.sceneData?.summary || {};
+  const summary = {
+    ...prevSummary,
+    funded_count,
+    critical_count,
+    moderate_count,
+    safe_count,
+    total_buildings: n,
+    risk_before_pct: Number(riskBefore.toFixed(2)),
+    risk_after_pct: Number(riskAfter.toFixed(2)),
+    lives_protected,
+    loss_avoided_usd,
+    loss_avoided_pkr: Number((loss_avoided_usd * USD_TO_PKR).toFixed(2)),
+    roi_multiple,
+    roi: roi_multiple,
+    allocated_usd,
+    allocated_pkr: Number((allocated_usd * USD_TO_PKR).toFixed(2)),
+  };
+  if (state.sceneData) {
+    state.sceneData.summary = summary;
+  }
+  renderKpis(summary);
+  return summary;
+}
+
 function selectBuilding(buildingId, panCamera = false) {
   const entry = buildingEntries.get(buildingId);
   if (!entry) return;
@@ -1356,12 +1564,18 @@ function renderInspector(b) {
     const rows = [
       ["Occupants", `${b.occupants ?? "—"} people`],
       ["Footprint Area", `${Number(b.area_m2 || 0).toFixed(0)} m²`],
-      ["Est. SDOF Drift", `${Number(b.est_drift_pct || 0).toFixed(2)}%`],
+      [b.tier2_verified ? "Tier 2 Drift" : "Est. SDOF Drift", `${Number(b.est_drift_pct || 0).toFixed(2)}%`],
       ["Collapse Prob", `${Number(b.collapse_prob_pct || 0).toFixed(1)}%`],
       ["Retrofit Cost", formatMoney(b.retrofit_cost_usd)],
       ["Loss Avoided", `${formatMoney(b.loss_avoided_usd)} (${Number(b.roi_multiple || 0).toFixed(1)}x)`],
-      ["Knapsack Decision", b.funded ? "FUNDED" : "DEFERRED"],
+      ["Knapsack Decision", b.tier2_verified ? "FUNDED · TIER 2" : b.funded ? "FUNDED" : "DEFERRED"],
     ];
+    if (b.strategy_label) {
+      rows.push(["Tier 2 Strategy", b.strategy_label]);
+    }
+    if (b.passes_code !== undefined) {
+      rows.push(["Code Audit", b.passes_code ? "PASS (ACI 318)" : "REVIEW"]);
+    }
     dom.bldgMetrics.innerHTML = rows
       .map(
         ([k, v]) =>
@@ -1430,47 +1644,114 @@ function drawBlueprintCanvas(b) {
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Structural bay grid overlay matching Tier 2 BuildingSpec synthesis
-  const major = Math.max(bounds.spanX, bounds.spanZ);
-  const nMajor = major >= 9.0 ? 2 : 1;
-  const nX = bounds.spanX >= bounds.spanZ ? nMajor : 1;
-  const nZ = bounds.spanX >= bounds.spanZ ? 1 : nMajor;
+  // Structural bay grid overlay matching Tier 2 BuildingSpec synthesis (single source of truth)
+  const mask = Array.isArray(b.cell_mask) && b.cell_mask.length > 0 ? b.cell_mask : null;
+  const bayW = Number(b.bay_w || 0);
+  const bayD = Number(b.bay_d || 0);
+  const isRawOsm = String(b.id || "").startsWith("osm_");
 
-  ctx.save();
-  ctx.clip();
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
-  ctx.setLineDash([4, 3]);
-  ctx.lineWidth = 1;
+  if (mask && bayW > 0 && bayD > 0 && !isRawOsm) {
+    const ny = mask.length;
+    const nx = mask[0].length;
+    const activeCells = [];
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        if (Number(mask[iy]?.[ix] || 0) !== 0) activeCells.push([iy, ix]);
+      }
+    }
+    if (activeCells.length > 0) {
+      let sumCx = 0;
+      let sumCz = 0;
+      for (const [iy, ix] of activeCells) {
+        sumCx += (ix + 0.5 - nx * 0.5) * bayW;
+        sumCz += (iy + 0.5 - ny * 0.5) * bayD;
+      }
+      const localCx = sumCx / activeCells.length;
+      const localCz = sumCz / activeCells.length;
+      const cxWorld = Number(b.centroid_m?.[0] ?? bounds.cx);
+      const czWorld = Number(b.centroid_m?.[1] ?? bounds.cz);
+      const rotRad = Number(b.rotation_rad || 0);
+      const cosR = Math.cos(rotRad);
+      const sinR = Math.sin(rotRad);
+      const gridCornerPx = (gx, gy) => {
+        const dx = (gx - nx * 0.5) * bayW - localCx;
+        const dz = (gy - ny * 0.5) * bayD - localCz;
+        return toPx(cxWorld + dx * cosR - dz * sinR, czWorld + dx * sinR + dz * cosR);
+      };
 
-  for (let ix = 0; ix <= nX; ix++) {
-    const wx = bounds.minX + (bounds.spanX * ix) / nX;
-    const [px1, py1] = toPx(wx, bounds.minZ);
-    const [px2, py2] = toPx(wx, bounds.maxZ);
-    ctx.beginPath();
-    ctx.moveTo(px1, py1);
-    ctx.lineTo(px2, py2);
-    ctx.stroke();
-  }
-  for (let iz = 0; iz <= nZ; iz++) {
-    const wz = bounds.minZ + (bounds.spanZ * iz) / nZ;
-    const [px1, py1] = toPx(bounds.minX, wz);
-    const [px2, py2] = toPx(bounds.maxX, wz);
-    ctx.beginPath();
-    ctx.moveTo(px1, py1);
-    ctx.lineTo(px2, py2);
-    ctx.stroke();
-  }
-  ctx.restore();
+      ctx.save();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      const activeNodes = new Set();
+      for (const [iy, ix] of activeCells) {
+        const p00 = gridCornerPx(ix, iy);
+        const p10 = gridCornerPx(ix + 1, iy);
+        const p11 = gridCornerPx(ix + 1, iy + 1);
+        const p01 = gridCornerPx(ix, iy + 1);
+        ctx.beginPath();
+        ctx.moveTo(p00[0], p00[1]);
+        ctx.lineTo(p10[0], p10[1]);
+        ctx.lineTo(p11[0], p11[1]);
+        ctx.lineTo(p01[0], p01[1]);
+        ctx.closePath();
+        ctx.stroke();
+        activeNodes.add(`${ix},${iy}`);
+        activeNodes.add(`${ix + 1},${iy}`);
+        activeNodes.add(`${ix + 1},${iy + 1}`);
+        activeNodes.add(`${ix},${iy + 1}`);
+      }
+      ctx.restore();
 
-  // Column node dots at interior/perimeter bay intersections
-  ctx.fillStyle = "#F8FAFC";
-  for (let ix = 0; ix <= nX; ix++) {
+      ctx.fillStyle = "#F8FAFC";
+      for (const key of activeNodes) {
+        const [gx, gy] = key.split(",").map(Number);
+        const [px, py] = gridCornerPx(gx, gy);
+        ctx.fillRect(px - 2, py - 2, 4, 4);
+      }
+    }
+  } else {
+    const major = Math.max(bounds.spanX, bounds.spanZ);
+    const nMajor = major >= 9.0 ? 2 : 1;
+    const nX = bounds.spanX >= bounds.spanZ ? nMajor : 1;
+    const nZ = bounds.spanX >= bounds.spanZ ? 1 : nMajor;
+
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+    ctx.setLineDash([4, 3]);
+    ctx.lineWidth = 1;
+
+    for (let ix = 0; ix <= nX; ix++) {
+      const wx = bounds.minX + (bounds.spanX * ix) / nX;
+      const [px1, py1] = toPx(wx, bounds.minZ);
+      const [px2, py2] = toPx(wx, bounds.maxZ);
+      ctx.beginPath();
+      ctx.moveTo(px1, py1);
+      ctx.lineTo(px2, py2);
+      ctx.stroke();
+    }
     for (let iz = 0; iz <= nZ; iz++) {
-      const wx = bounds.minX + (bounds.spanX * (0.1 + (0.8 * ix) / nX));
-      const wz = bounds.minZ + (bounds.spanZ * (0.1 + (0.8 * iz) / nZ));
-      if (!pointInPolygon(wx, wz, poly)) continue;
-      const [px, py] = toPx(wx, wz);
-      ctx.fillRect(px - 2, py - 2, 4, 4);
+      const wz = bounds.minZ + (bounds.spanZ * iz) / nZ;
+      const [px1, py1] = toPx(bounds.minX, wz);
+      const [px2, py2] = toPx(bounds.maxX, wz);
+      ctx.beginPath();
+      ctx.moveTo(px1, py1);
+      ctx.lineTo(px2, py2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Column node dots at interior/perimeter bay intersections
+    ctx.fillStyle = "#F8FAFC";
+    for (let ix = 0; ix <= nX; ix++) {
+      for (let iz = 0; iz <= nZ; iz++) {
+        const wx = bounds.minX + (bounds.spanX * (0.1 + (0.8 * ix) / nX));
+        const wz = bounds.minZ + (bounds.spanZ * (0.1 + (0.8 * iz) / nZ));
+        if (!pointInPolygon(wx, wz, poly)) continue;
+        const [px, py] = toPx(wx, wz);
+        ctx.fillRect(px - 2, py - 2, 4, 4);
+      }
     }
   }
 
@@ -1532,6 +1813,7 @@ function applyScenePayload(data, resetCamera = true) {
     controls.target.set(0, 6, 0);
     camera.position.set(165, 138, 195);
     state.camFocusTarget = null;
+    state.camPosTarget = null;
   }
 
   // Select primary landmark or first building automatically
@@ -1541,18 +1823,20 @@ function applyScenePayload(data, resetCamera = true) {
   }
 }
 
-async function loadPreset(presetId) {
+async function loadPreset(presetId, liveOsm = false) {
   state.presetId = presetId;
+  state.customOsmMode = false;
   document.querySelectorAll(".cm-preset-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.preset === presetId);
   });
 
   const budget = Number(dom.inpBudget?.value || 55000);
+  const osmParam = liveOsm ? "&live_osm=true" : "";
   try {
-    const resp = await fetch(`/api/city-map/preset/${encodeURIComponent(presetId)}?budget_usd=${budget}`);
+    const resp = await fetch(`/api/city-map/preset/${encodeURIComponent(presetId)}?budget_usd=${budget}${osmParam}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    applyScenePayload(data, true);
+    applyScenePayload(data, !liveOsm);
   } catch (err) {
     console.error("Failed to load city map preset:", err);
   }
@@ -1577,6 +1861,7 @@ async function fetchLiveOsm() {
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
+    state.customOsmMode = true;
     document.querySelectorAll(".cm-preset-btn").forEach((btn) => btn.classList.remove("active"));
     applyScenePayload(data, true);
     dom.osmPopover?.classList.add("hidden");
@@ -1587,6 +1872,45 @@ async function fetchLiveOsm() {
     if (dom.btnFetchOsm) {
       dom.btnFetchOsm.disabled = false;
       dom.btnFetchOsm.textContent = "Fetch Live OSM";
+    }
+  }
+}
+
+async function syncRealOsm() {
+  const budget_usd = Number(dom.inpBudget?.value || 55000);
+  if (dom.btnSyncOsm) {
+    dom.btnSyncOsm.disabled = true;
+    dom.btnSyncOsm.textContent = "Syncing OSM...";
+  }
+  try {
+    if (state.customOsmMode) {
+      const lat = Number(dom.inpLat?.value || 33.7138);
+      const lon = Number(dom.inpLon?.value || 73.063);
+      const pga_g = Number(dom.inpPga?.value || 0.34);
+      const site_class = dom.selectSite?.value || "D";
+      const resp = await fetch("/api/city-map/fetch-osm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lat, lon, radius_m: 280, pga_g, site_class, budget_usd }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      applyScenePayload(data, false);
+    } else {
+      const presetId = state.presetId || "air_uni_kharian";
+      const resp = await fetch(
+        `/api/city-map/preset/${encodeURIComponent(presetId)}?budget_usd=${budget_usd}&live_osm=true`
+      );
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      applyScenePayload(data, false);
+    }
+  } catch (err) {
+    console.error("Sync Real OSM failed:", err);
+  } finally {
+    if (dom.btnSyncOsm) {
+      dom.btnSyncOsm.disabled = false;
+      dom.btnSyncOsm.textContent = "Sync Real OSM";
     }
   }
 }
@@ -1614,6 +1938,9 @@ async function runLiveTriage() {
       state.sceneData.budget_usd = budget_usd;
     }
     for (const b of state.buildings) {
+      if (state.tier2VerifiedIds.has(b.id)) {
+        b.tier2_verified = true;
+      }
       const entry = buildingEntries.get(b.id);
       if (entry) entry.data = b;
     }
@@ -1714,7 +2041,15 @@ function animate(nowMs) {
   if (state.camFocusTarget && controls) {
     controls.target.lerp(state.camFocusTarget, 0.12);
     if (controls.target.distanceTo(state.camFocusTarget) < 0.25) {
+      controls.target.copy(state.camFocusTarget);
       state.camFocusTarget = null;
+    }
+  }
+  if (state.camPosTarget && camera) {
+    camera.position.lerp(state.camPosTarget, 0.12);
+    if (camera.position.distanceTo(state.camPosTarget) < 0.5) {
+      camera.position.copy(state.camPosTarget);
+      state.camPosTarget = null;
     }
   }
 
@@ -1747,7 +2082,10 @@ function animate(nowMs) {
   }
 
   controls?.update();
-  renderer?.render(scene, camera);
+  if (renderer && scene && camera) {
+    renderer.setScissorTest(false);
+    renderer.render(scene, camera);
+  }
   projectLandmarkPins();
 }
 
@@ -1768,6 +2106,7 @@ function bindEvents() {
   });
 
   dom.btnFetchOsm?.addEventListener("click", fetchLiveOsm);
+  dom.btnSyncOsm?.addEventListener("click", syncRealOsm);
 
   dom.btnLayerFacades?.addEventListener("click", () => {
     state.layerMode = "facades";
@@ -1783,11 +2122,18 @@ function bindEvents() {
     applyBuildingVisualStates();
   });
 
+  dom.btnSatGround?.classList.toggle("active", state.satGround);
   dom.btnSatGround?.addEventListener("click", () => {
     state.satGround = !state.satGround;
+    state.satGroundEnabled = state.satGround;
     dom.btnSatGround?.classList.toggle("active", state.satGround);
+    if (satTileMesh) {
+      satTileMesh.visible = Boolean(state.satGround && state.satTileLoaded && satTileTexture);
+    }
     if (state.sceneData) {
-      loadGroundTile(state.sceneData.lat, state.sceneData.lon);
+      if (state.satGround && !state.satTileLoaded) {
+        loadGroundTile(state.sceneData.lat, state.sceneData.lon);
+      }
       buildUrbanEnvironment(state.sceneData);
     }
   });
@@ -1836,6 +2182,7 @@ window.setCityMapActive = function setCityMapActive(active) {
   state.active = Boolean(active);
   if (state.active) {
     initThreeScene();
+    if (renderer) renderer.setScissorTest(false);
     handleResize();
     if (!state.sceneData) {
       loadPreset(state.presetId);
@@ -1844,6 +2191,7 @@ window.setCityMapActive = function setCityMapActive(active) {
       state.lastFrameMs = 0;
       state.rafId = requestAnimationFrame(animate);
     }
+    projectLandmarkPins();
   } else {
     state.shakeActive = false;
     if (dom.btnShake) {
@@ -1853,6 +2201,10 @@ window.setCityMapActive = function setCityMapActive(active) {
     if (state.rafId) {
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
+    }
+    if (renderer) renderer.setScissorTest(false);
+    for (const pin of landmarkPins.values()) {
+      pin.classList.add("hidden");
     }
   }
 };
@@ -1867,4 +2219,90 @@ window.refreshCityMapCurrency = function refreshCityMapCurrency(curr) {
     renderInspector(sel);
     drawBlueprintCanvas(sel);
   }
+};
+
+window.markCityBuildingVerified = function markCityBuildingVerified(buildingId, metrics = {}) {
+  if (!buildingId) return false;
+  const b = state.buildings.find((item) => item.id === buildingId);
+  if (!b) return false;
+
+  state.tier2VerifiedIds.add(b.id);
+  b.tier2_verified = true;
+  if (metrics && metrics.drift_pct != null && Number.isFinite(Number(metrics.drift_pct))) {
+    b.est_drift_pct = Number(metrics.drift_pct);
+  }
+  if (metrics && metrics.cost_usd != null && Number.isFinite(Number(metrics.cost_usd))) {
+    b.retrofit_cost_usd = Number(metrics.cost_usd);
+    b.retrofit_cost_pkr = Math.round(b.retrofit_cost_usd * USD_TO_PKR * 100) / 100;
+    if (b.loss_avoided_usd != null) {
+      b.roi_multiple = Number((Number(b.loss_avoided_usd) / Math.max(b.retrofit_cost_usd, 1.0)).toFixed(2));
+    }
+  }
+  if (metrics && metrics.strategy_label) {
+    b.strategy_label = String(metrics.strategy_label);
+  }
+  if (metrics && metrics.passes_code !== undefined) {
+    b.passes_code = Boolean(metrics.passes_code);
+  }
+  if (metrics && metrics.session_id) {
+    b.tier2_session_id = String(metrics.session_id);
+  }
+
+  b.status = "funded";
+  b.funded = true;
+  b.decision = "FUND";
+  if (b.passes_code === true) {
+    const verifiedProb = Math.max(0.2, Number(b.est_drift_pct || 0.4) * 1.2);
+    b.retrofit_collapse_prob_pct =
+      b.retrofit_collapse_prob_pct != null
+        ? Math.min(Number(b.retrofit_collapse_prob_pct), verifiedProb)
+        : verifiedProb;
+  }
+
+  const entry = buildingEntries.get(b.id);
+  if (entry) {
+    entry.data = b;
+    ensureLandmarkPin(b, entry);
+  }
+
+  applyBuildingVisualStates();
+  recomputeDistrictSummary();
+
+  if (state.selectedId === b.id) {
+    renderInspector(b);
+    drawBlueprintCanvas(b);
+  }
+  return true;
+};
+
+window.focusCityBuilding = function focusCityBuilding(buildingId) {
+  if (!buildingId) return false;
+  const b = state.buildings.find((item) => item.id === buildingId);
+  if (!b) return false;
+
+  if (!buildingMatchesFilter(b)) {
+    state.filterMode = "all";
+    document.querySelectorAll(".cm-filter-btn").forEach((btn) => {
+      btn.classList.toggle("active", (btn.dataset.filter || "all") === "all");
+    });
+  }
+
+  const entry = buildingEntries.get(buildingId);
+  if (entry) {
+    entry.data = b;
+    selectBuilding(buildingId, true);
+    const focusY = Math.min(10, entry.heightM * 0.35);
+    const offsetDist = Math.max(58, Math.min(105, entry.heightM * 3.2 + 42));
+    state.camFocusTarget = new THREE.Vector3(entry.cx, focusY, entry.cz);
+    state.camPosTarget = new THREE.Vector3(
+      entry.cx + offsetDist * 0.72,
+      focusY + offsetDist * 0.62,
+      entry.cz + offsetDist * 0.82
+    );
+  } else {
+    state.selectedId = buildingId;
+    renderInspector(b);
+    drawBlueprintCanvas(b);
+  }
+  return true;
 };

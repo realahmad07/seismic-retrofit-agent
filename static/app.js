@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { getSharedFacadeTexture, isSharedFacadeTexture } from "/static/facade_textures.js";
 
 const USD_TO_PKR = 276.4;
 
@@ -36,6 +37,7 @@ const state = {
   bayHitMeshes: [],
   bayHoverMeshes: [],
   draftPlanGroup: null,
+  facadeOpacity: 0.25,
   pushoverDir: "X",
   pushoverData: null,
 };
@@ -60,6 +62,12 @@ const el = {
   phasingSignoffBadge: document.getElementById("phasing-signoff-badge"),
   btnStressHeatmap: document.getElementById("btn-stress-heatmap"),
   btnBayEditor: document.getElementById("btn-bay-editor"),
+  inpFacadeXray: document.getElementById("inp-facade-xray"),
+  valFacadeXray: document.getElementById("val-facade-xray"),
+  cityLinkBanner: document.getElementById("city-link-banner"),
+  cityLinkLabel: document.getElementById("city-link-label"),
+  btnVerifySyncCity: document.getElementById("btn-verify-sync-city"),
+  btnReturnCityMap: document.getElementById("btn-return-city-map"),
   bayHoverTooltip: document.getElementById("bay-hover-tooltip"),
   baySandboxBar: document.getElementById("bay-sandbox-bar"),
   bayDraftReadout: document.getElementById("bay-draft-readout"),
@@ -256,15 +264,120 @@ function formatMoney(usdAmount) {
   return `$${Math.round(usd).toLocaleString()}`;
 }
 
-// Swiss Architectural Daylight Three.js Setup
+// Sunlit Architectural Daylight Three.js Setup
 const renderer = new THREE.WebGLRenderer({ canvas: el.canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-renderer.setClearColor(0xeceef1, 1);
+renderer.toneMappingExposure = 1.08;
+renderer.setClearColor(0xdce7f2, 1);
+
+let _daylightSkyTex = null;
+function getDaylightSkyTexture() {
+  if (_daylightSkyTex) return _daylightSkyTex;
+  const c = document.createElement("canvas");
+  c.width = 16;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, "#C8D9EC");
+  grad.addColorStop(0.55, "#DCE7F2");
+  grad.addColorStop(1.0, "#EEF1F4");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 16, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _daylightSkyTex = tex;
+  return tex;
+}
+
+function getBuildingFacadeTexture(style, rawStories) {
+  return getSharedFacadeTexture(style, THREE, rawStories);
+}
+
+let _northArrowTex = null;
+function getNorthArrowTexture() {
+  if (_northArrowTex) return _northArrowTex;
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "rgba(248, 250, 252, 0.92)";
+  ctx.fillRect(4, 4, 120, 120);
+  ctx.strokeStyle = "#64748B";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(4, 4, 120, 120);
+
+  // North arrow chevron pointing UP (-Z in 3D space)
+  ctx.fillStyle = "#1D4ED8";
+  ctx.beginPath();
+  ctx.moveTo(64, 16);
+  ctx.lineTo(88, 72);
+  ctx.lineTo(64, 58);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "#0F172A";
+  ctx.beginPath();
+  ctx.moveTo(64, 16);
+  ctx.lineTo(40, 72);
+  ctx.lineTo(64, 58);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.font = "bold 28px Inter, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("N", 64, 98);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _northArrowTex = tex;
+  return tex;
+}
+
+let _scaleBarTex = null;
+function getScaleBarTexture() {
+  if (_scaleBarTex) return _scaleBarTex;
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 64;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "rgba(248, 250, 252, 0.92)";
+  ctx.fillRect(0, 0, 256, 64);
+  ctx.strokeStyle = "#64748B";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, 254, 62);
+
+  // 5 alternating 1m segments
+  const barX = 18;
+  const barY = 12;
+  const barW = 220;
+  const segW = barW / 5;
+  for (let i = 0; i < 5; i++) {
+    ctx.fillStyle = i % 2 === 0 ? "#0F172A" : "#FFFFFF";
+    ctx.fillRect(barX + i * segW, barY, segW, 14);
+    ctx.strokeStyle = "#0F172A";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(barX + i * segW, barY, segW, 14);
+  }
+  ctx.fillStyle = "#0F172A";
+  ctx.font = "bold 17px JetBrains Mono, monospace";
+  ctx.textBaseline = "top";
+  ctx.textAlign = "left";
+  ctx.fillText("0m", 16, 33);
+  ctx.textAlign = "center";
+  ctx.fillText("2.5m", 128, 33);
+  ctx.textAlign = "right";
+  ctx.fillText("5m", 240, 33);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _scaleBarTex = tex;
+  return tex;
+}
 
 const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 250);
 camera.position.set(16, 12, 18);
@@ -326,37 +439,41 @@ const MAT_SLAB_EDGE = new THREE.LineBasicMaterial({ color: 0x64748b, transparent
 
 function createStudioScene() {
   const sc = new THREE.Scene();
-  sc.background = new THREE.Color(0xeceef1);
-  sc.fog = new THREE.Fog(0xeceef1, 28, 75);
+  sc.background = getDaylightSkyTexture();
+  sc.fog = new THREE.Fog(0xeef1f4, 34, 92);
 
-  sc.add(new THREE.HemisphereLight(0xffffff, 0xd1d5db, 1.15));
-  const key = new THREE.DirectionalLight(0xfffdf9, 1.35);
-  key.position.set(18, 28, 22);
+  // Sky-bounce hemisphere light + warm sunlight directional light (2048x2048 PCFSoftShadowMap)
+  sc.add(new THREE.HemisphereLight(0xdbeafe, 0xd6d3cd, 1.05));
+  const key = new THREE.DirectionalLight(0xfff6e5, 1.55);
+  key.position.set(20, 30, 22);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.camera.near = 2;
-  key.shadow.camera.far = 90;
-  key.shadow.camera.left = -22;
-  key.shadow.camera.right = 22;
-  key.shadow.camera.top = 22;
-  key.shadow.camera.bottom = -22;
-  key.shadow.bias = -0.0005;
+  key.shadow.camera.far = 100;
+  key.shadow.camera.left = -26;
+  key.shadow.camera.right = 26;
+  key.shadow.camera.top = 26;
+  key.shadow.camera.bottom = -26;
+  key.shadow.bias = -0.0004;
   sc.add(key);
 
-  const rim = new THREE.DirectionalLight(0xdbeafe, 0.45);
-  rim.position.set(-16, 12, -14);
+  const rim = new THREE.DirectionalLight(0xc8d9ec, 0.50);
+  rim.position.set(-18, 14, -16);
   sc.add(rim);
 
   const plane = new THREE.Mesh(
-    new THREE.PlaneGeometry(120, 120),
-    new THREE.ShadowMaterial({ opacity: 0.14 })
+    new THREE.PlaneGeometry(140, 140),
+    new THREE.ShadowMaterial({ opacity: 0.16 })
   );
   plane.rotation.x = -Math.PI / 2;
   plane.position.y = -0.002;
   plane.receiveShadow = true;
   sc.add(plane);
 
-  sc.add(new THREE.GridHelper(48, 48, 0x94a3b8, 0xc8cfd8));
+  sc.add(new THREE.GridHelper(56, 56, 0x94a3b8, 0xc8cfd8));
+
+  const sitePlinthGroup = new THREE.Group();
+  sc.add(sitePlinthGroup);
 
   const group = new THREE.Group();
   sc.add(group);
@@ -364,18 +481,201 @@ function createStudioScene() {
   return {
     scene: sc,
     group,
+    sitePlinthGroup,
     center: { x: 0, y: 0 },
     nodesById: new Map(),
     nodeMeshes: new Map(),
     memberVisuals: [],
     pickables: [],
     slabMeshes: [],
+    facadeVisuals: [],
     runData: null,
   };
 }
 
 const primarySlot = createStudioScene();
 const baselineSlot = createStudioScene();
+
+function getEffectiveFacadeOpacity() {
+  if (state.bayEditorActive || state.viewMode === "4d") return 0;
+  return THREE.MathUtils.clamp(state.facadeOpacity ?? 0.25, 0, 1);
+}
+
+function applyFacadeOpacityToSlots() {
+  const op = getEffectiveFacadeOpacity();
+  for (const slot of [primarySlot, baselineSlot]) {
+    for (const fv of slot.facadeVisuals || []) {
+      if (fv.material) {
+        fv.material.opacity = op;
+        fv.material.needsUpdate = true;
+      }
+      if (fv.edgeMat) {
+        fv.edgeMat.opacity = Math.min(0.45, op * 0.9);
+      }
+      if (fv.mesh) {
+        fv.mesh.visible = op > 0.005;
+      }
+    }
+  }
+}
+
+const SHARED_GEOMETRIES = new Set([UNIT_BOX, UNIT_BOX_EDGES, UNIT_CYL, NODE_GEO]);
+const SHARED_MATERIALS = new Set([
+  MAT_CONCRETE,
+  MAT_JACKETED,
+  MAT_COLLAR,
+  MAT_YIELDED,
+  MAT_BRACE,
+  MAT_DAMPER_BARREL,
+  MAT_DAMPER_ROD,
+  MAT_SELECTED,
+  MAT_NODE,
+  MAT_EDGE,
+  MAT_BRACE_EDGE,
+  MAT_SLAB,
+  MAT_SLAB_EDGE,
+]);
+
+function disposeSingleMaterial(mat, seenMats = null) {
+  if (!mat || SHARED_MATERIALS.has(mat)) return;
+  if (seenMats) {
+    if (seenMats.has(mat)) return;
+    seenMats.add(mat);
+  }
+  // Never dispose shared facade_textures.js textures or shared canvas textures
+  if (mat.map && isSharedFacadeTexture(mat.map)) {
+    mat.map = null;
+  }
+  mat.dispose?.();
+}
+
+function disposeObjectTree(root, seenGeos = new Set(), seenMats = new Set()) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (obj.geometry && !SHARED_GEOMETRIES.has(obj.geometry) && !seenGeos.has(obj.geometry)) {
+      seenGeos.add(obj.geometry);
+      obj.geometry.dispose?.();
+    }
+    if (obj.material) {
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => disposeSingleMaterial(m, seenMats));
+      } else {
+        disposeSingleMaterial(obj.material, seenMats);
+      }
+    }
+  });
+}
+
+function disposeGroupChildren(grp) {
+  if (!grp) return;
+  const seenGeos = new Set();
+  const seenMats = new Set();
+  while (grp.children.length > 0) {
+    const child = grp.children.pop();
+    disposeObjectTree(child, seenGeos, seenMats);
+  }
+}
+
+function buildSitePlinth(slot, minX, maxX, minY, maxY) {
+  if (!slot?.sitePlinthGroup) return;
+  disposeGroupChildren(slot.sitePlinthGroup);
+
+  const fpW = Math.max(4, maxX - minX);
+  const fpD = Math.max(4, maxY - minY);
+  const padW = fpW + 6.4;
+  const padD = fpD + 6.4;
+
+  // 1. Concrete architectural plinth apron + raised sidewalk curb border
+  const apronMat = new THREE.MeshStandardMaterial({ color: 0xdce1e8, roughness: 0.9, metalness: 0.02 });
+  const apron = new THREE.Mesh(new THREE.BoxGeometry(padW + 2.4, 0.03, padD + 2.4), apronMat);
+  apron.position.set(0, -0.045, 0);
+  apron.receiveShadow = true;
+  slot.sitePlinthGroup.add(apron);
+
+  const plinthMat = new THREE.MeshStandardMaterial({ color: 0xe8ecf1, roughness: 0.84, metalness: 0.03 });
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(padW, 0.05, padD), plinthMat);
+  plinth.position.set(0, -0.026, 0);
+  plinth.receiveShadow = true;
+  slot.sitePlinthGroup.add(plinth);
+
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.72, metalness: 0.05 });
+  const curbEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.45 });
+  const curbThick = 0.28;
+  const curbH = 0.09;
+  const curbSpecs = [
+    [padW + curbThick * 2, curbH, curbThick, 0, curbH * 0.5 - 0.03, -padD * 0.5 - curbThick * 0.5],
+    [padW + curbThick * 2, curbH, curbThick, 0, curbH * 0.5 - 0.03, padD * 0.5 + curbThick * 0.5],
+    [curbThick, curbH, padD, -padW * 0.5 - curbThick * 0.5, curbH * 0.5 - 0.03, 0],
+    [curbThick, curbH, padD, padW * 0.5 + curbThick * 0.5, curbH * 0.5 - 0.03, 0],
+  ];
+  for (const [w, h, d, cx, cy, cz] of curbSpecs) {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const curb = new THREE.Mesh(geo, curbMat);
+    curb.position.set(cx, cy, cz);
+    curb.receiveShadow = true;
+    curb.castShadow = true;
+    curb.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), curbEdgeMat));
+    slot.sitePlinthGroup.add(curb);
+  }
+
+  // Subtle setback property line inside sidewalk
+  const setbackGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(padW - 1.2, 0.01, padD - 1.2));
+  const setbackWire = new THREE.LineSegments(
+    setbackGeo,
+    new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.35 })
+  );
+  setbackWire.position.set(0, 0.006, 0);
+  slot.sitePlinthGroup.add(setbackWire);
+
+  // 2. Faint contextual ghost parcel footprints around the site
+  const ghostMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    transparent: true,
+    opacity: 0.14,
+    roughness: 0.85,
+    depthWrite: false,
+  });
+  const ghostEdgeMat = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.25 });
+  const ghostParcels = [
+    { w: 7.5, d: Math.max(6, fpD * 0.85), h: 4.0, x: -padW * 0.5 - 8.2, z: -0.5 },
+    { w: 7.5, d: Math.max(6, fpD * 0.90), h: 5.4, x: padW * 0.5 + 8.2, z: 0.5 },
+    { w: Math.max(7, fpW * 0.95), d: 7.0, h: 4.6, x: -1.5, z: -padD * 0.5 - 8.5 },
+    { w: Math.max(6, fpW * 0.78), d: 6.2, h: 3.4, x: 1.8, z: padD * 0.5 + 9.2 },
+  ];
+  for (const gp of ghostParcels) {
+    const padGeo = new THREE.PlaneGeometry(gp.w + 2.2, gp.d + 2.2);
+    const padEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(padGeo),
+      new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.2 })
+    );
+    padEdges.rotation.x = -Math.PI / 2;
+    padEdges.position.set(gp.x, 0.004, gp.z);
+    slot.sitePlinthGroup.add(padEdges);
+
+    const massGeo = new THREE.BoxGeometry(gp.w, gp.h, gp.d);
+    const mass = new THREE.Mesh(massGeo, ghostMat);
+    mass.position.set(gp.x, gp.h * 0.5, gp.z);
+    mass.add(new THREE.LineSegments(new THREE.EdgesGeometry(massGeo), ghostEdgeMat));
+    slot.sitePlinthGroup.add(mass);
+  }
+
+  // 3. North arrow & 5m scale bar on the front apron
+  const northMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.6, 1.6),
+    new THREE.MeshBasicMaterial({ map: getNorthArrowTexture(), transparent: true, depthWrite: false })
+  );
+  northMesh.rotation.x = -Math.PI / 2;
+  northMesh.position.set(-padW * 0.5 + 1.2, 0.015, padD * 0.5 + 1.45);
+  slot.sitePlinthGroup.add(northMesh);
+
+  const scaleMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.0, 1.25),
+    new THREE.MeshBasicMaterial({ map: getScaleBarTexture(), transparent: true, depthWrite: false })
+  );
+  scaleMesh.rotation.x = -Math.PI / 2;
+  scaleMesh.position.set(padW * 0.5 - 2.6, 0.015, padD * 0.5 + 1.45);
+  slot.sitePlinthGroup.add(scaleMesh);
+}
 
 // Camera Framing & 3D Bounding Calculations
 let currentFrameBounds = {
@@ -436,23 +736,26 @@ function updateSliderFill(input) {
 }
 
 function clearSlotGroup(slot) {
-  while (slot.group.children.length > 0) {
-    const child = slot.group.children.pop();
-    if (child.geometry && child.geometry !== UNIT_BOX && child.geometry !== UNIT_CYL && child.geometry !== NODE_GEO) {
-      child.geometry.dispose();
+  if (!slot) return;
+  clear4DTempGroups(slot);
+  if (slot.group) {
+    const seenGeos = new Set();
+    const seenMats = new Set();
+    while (slot.group.children.length > 0) {
+      const child = slot.group.children.pop();
+      disposeObjectTree(child, seenGeos, seenMats);
     }
-    child.children?.forEach((sub) => {
-      if (sub.geometry && sub.geometry !== UNIT_BOX && sub.geometry !== UNIT_BOX_EDGES && sub.geometry !== UNIT_CYL) {
-        sub.geometry.dispose();
-      }
-    });
   }
+  disposeGroupChildren(slot.sitePlinthGroup);
   slot.nodesById = new Map();
   slot.nodeMeshes = new Map();
   slot.memberVisuals = [];
   slot.pickables = [];
   slot.slabMeshes = [];
+  slot.facadeVisuals = [];
   if (slot === primarySlot) {
+    state.selectedMemberMesh = null;
+    el.inspectorCard?.classList.add("hidden");
     state.bayHitMeshes = [];
     state.bayHoverMeshes = [];
     state.draftPlanGroup = null;
@@ -552,6 +855,7 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
   }
   const center = { x: 0.5 * (minX + maxX), y: 0.5 * (minY + maxY) };
   slot.center = center;
+  buildSitePlinth(slot, minX, maxX, minY, maxY);
 
   for (const n of nodes) {
     slot.nodesById.set(n.id, n);
@@ -645,8 +949,8 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     let depthZ = m.section_h_m || colW;
 
     if (m.kind === "infill") {
-      const nk = nodesById.get(m.k);
-      const nl = nodesById.get(m.l);
+      const nk = slot.nodesById.get(m.k);
+      const nl = slot.nodesById.get(m.l);
       if (!nk || !nl) continue;
       const pi = toThreeVec(ni, center);
       const pj = toThreeVec(nj, center);
@@ -749,21 +1053,298 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     });
   }
 
-  // Translucent architectural floor slabs
-  const stories = [...new Set(nodes.filter((n) => n.story > 0).map((n) => n.story))];
-  const spanX = Math.max(2, maxX - minX + colW);
-  const spanY = Math.max(2, maxY - minY + colW);
+  // Translucent architectural floor slabs (strictly per active_cells or cell_mask topology, fallback to bounding-box)
+  const normNodeId = (id) => {
+    if (slot.nodesById.has(id)) return id;
+    const alt = `n${id}`;
+    return slot.nodesById.has(alt) ? alt : String(id);
+  };
   const slabThickness = 0.12;
-  for (const s of stories) {
-    const storyNodes = nodes.filter((n) => n.story === s);
-    const zVal = storyNodes[0]?.z || 0;
-    const slabGeo = new THREE.BoxGeometry(spanX, slabThickness, spanY);
-    const slab = new THREE.Mesh(slabGeo, MAT_SLAB);
-    slab.receiveShadow = true;
-    slab.add(new THREE.LineSegments(new THREE.EdgesGeometry(slabGeo), MAT_SLAB_EDGE));
-    slab.position.set(0, zVal - slabThickness * 0.5, 0);
-    slot.group.add(slab);
-    slot.slabMeshes.push({ mesh: slab, nodeIds: storyNodes.map((n) => n.id) });
+  let activeCells = runData?.telemetry?.active_cells;
+  const specTopo = buildingSpec?.x_bays?.length && buildingSpec?.y_bays?.length ? resolveSpecTopologyJs(buildingSpec) : null;
+  let specXs = null;
+  let specYs = null;
+  if (specTopo) {
+    specXs = [0];
+    specYs = [0];
+    buildingSpec.x_bays.forEach((d) => specXs.push(specXs[specXs.length - 1] + d));
+    buildingSpec.y_bays.forEach((d) => specYs.push(specYs[specYs.length - 1] + d));
+  }
+
+  if ((!Array.isArray(activeCells) || activeCells.length === 0) && specTopo && specTopo.activeCells.length > 0) {
+    const nodeByStoryXY = new Map();
+    for (const n of nodes) {
+      if (n.story > 0) {
+        const kx = Math.round(n.x * 1000);
+        const ky = Math.round(n.y * 1000);
+        nodeByStoryXY.set(`${n.story}:${kx}:${ky}`, n.id);
+      }
+    }
+    const derivedCells = [];
+    const stories = [...new Set(nodes.filter((n) => n.story > 0).map((n) => n.story))];
+    for (const s of stories) {
+      for (const [iy, ix] of specTopo.activeCells) {
+        const c0 = nodeByStoryXY.get(`${s}:${Math.round(specXs[ix] * 1000)}:${Math.round(specYs[iy] * 1000)}`);
+        const c1 = nodeByStoryXY.get(`${s}:${Math.round(specXs[ix + 1] * 1000)}:${Math.round(specYs[iy] * 1000)}`);
+        const c2 = nodeByStoryXY.get(`${s}:${Math.round(specXs[ix + 1] * 1000)}:${Math.round(specYs[iy + 1] * 1000)}`);
+        const c3 = nodeByStoryXY.get(`${s}:${Math.round(specXs[ix] * 1000)}:${Math.round(specYs[iy + 1] * 1000)}`);
+        if (c0 && c1 && c2 && c3) {
+          derivedCells.push({ story: s, ix, iy, corners: [c0, c1, c2, c3] });
+        }
+      }
+    }
+    if (derivedCells.length > 0) activeCells = derivedCells;
+  }
+
+  if (Array.isArray(activeCells) && activeCells.length > 0) {
+    for (const cell of activeCells) {
+      const cIds = (cell.corners || []).map(normNodeId);
+      if (cIds.length !== 4) continue;
+      const cNodes = cIds.map((id) => slot.nodesById.get(id));
+      if (cNodes.some((n) => !n)) continue;
+      const pts = cNodes.map((n) => toThreeVec(n, center));
+      const [p0, p1, p2, p3] = pts;
+      const verts = new Float32Array([
+        p0.x, p0.y, p0.z,
+        p1.x, p1.y, p1.z,
+        p2.x, p2.y, p2.z,
+        p3.x, p3.y, p3.z,
+        p0.x, p0.y - slabThickness, p0.z,
+        p1.x, p1.y - slabThickness, p1.z,
+        p2.x, p2.y - slabThickness, p2.z,
+        p3.x, p3.y - slabThickness, p3.z,
+      ]);
+      const slabGeo = new THREE.BufferGeometry();
+      slabGeo.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+      slabGeo.setIndex([
+        0, 1, 2, 0, 2, 3,
+        4, 6, 5, 4, 7, 6,
+        0, 4, 5, 0, 5, 1,
+        1, 5, 6, 1, 6, 2,
+        2, 6, 7, 2, 7, 3,
+        3, 7, 4, 3, 4, 0,
+      ]);
+      slabGeo.computeVertexNormals();
+
+      const slab = new THREE.Mesh(slabGeo, MAT_SLAB);
+      slab.receiveShadow = true;
+
+      const edgeVerts = new Float32Array(24 * 3);
+      const edgePairs = [
+        [0, 1], [1, 2], [2, 3], [3, 0],
+        [4, 5], [5, 6], [6, 7], [7, 4],
+        [0, 4], [1, 5], [2, 6], [3, 7],
+      ];
+      edgePairs.forEach(([a, b], idx) => {
+        const pa = pts[a % 4];
+        const pb = pts[b % 4];
+        const ya = a >= 4 ? pa.y - slabThickness : pa.y;
+        const yb = b >= 4 ? pb.y - slabThickness : pb.y;
+        edgeVerts[idx * 6 + 0] = pa.x;
+        edgeVerts[idx * 6 + 1] = ya;
+        edgeVerts[idx * 6 + 2] = pa.z;
+        edgeVerts[idx * 6 + 3] = pb.x;
+        edgeVerts[idx * 6 + 4] = yb;
+        edgeVerts[idx * 6 + 5] = pb.z;
+      });
+      const edgeGeo = new THREE.BufferGeometry();
+      edgeGeo.setAttribute("position", new THREE.BufferAttribute(edgeVerts, 3));
+      slab.add(new THREE.LineSegments(edgeGeo, MAT_SLAB_EDGE));
+
+      slot.group.add(slab);
+      slot.slabMeshes.push({
+        mesh: slab,
+        quadGeo: slabGeo,
+        edgeGeo,
+        corners: cIds,
+        thickness: slabThickness,
+      });
+    }
+  } else {
+    const stories = [...new Set(nodes.filter((n) => n.story > 0).map((n) => n.story))];
+    const spanX = Math.max(2, maxX - minX + colW);
+    const spanY = Math.max(2, maxY - minY + colW);
+    for (const s of stories) {
+      const storyNodes = nodes.filter((n) => n.story === s);
+      const zVal = storyNodes[0]?.z || 0;
+      const slabGeo = new THREE.BoxGeometry(spanX, slabThickness, spanY);
+      const slab = new THREE.Mesh(slabGeo, MAT_SLAB);
+      slab.receiveShadow = true;
+      slab.add(new THREE.LineSegments(new THREE.EdgesGeometry(slabGeo), MAT_SLAB_EDGE));
+      slab.position.set(0, zVal - slabThickness * 0.5, 0);
+      slot.group.add(slab);
+      slot.slabMeshes.push({ mesh: slab, nodeIds: storyNodes.map((n) => n.id) });
+    }
+  }
+
+  // Deformable Exterior Architectural Facade X-Ray Shell (Stories 1..N perimeter bays)
+  const colBelowByTopNodeId = new Map();
+  for (const m of members) {
+    if (m.kind === "column") {
+      const ni = slot.nodesById.get(m.i);
+      const nj = slot.nodesById.get(m.j);
+      if (ni && nj && ni.z > nj.z) {
+        colBelowByTopNodeId.set(m.i, m.j);
+      } else {
+        colBelowByTopNodeId.set(m.j, m.i);
+      }
+    }
+  }
+  const beamGroups = new Map();
+  const hasPerimeterFlag = members.some((m) => m.kind === "beam" && typeof m.is_perimeter === "boolean");
+  const findGridIdx = (arr, val) => arr.findIndex((v) => Math.abs(v - val) < 1e-3);
+  for (let idx = 0; idx < members.length; idx++) {
+    const m = members[idx];
+    if (m.kind !== "beam" || !(m.story >= 1)) continue;
+    const baseId = String(m.id || `beam_${idx}`).replace(/_p\d+$/, "");
+    if (!beamGroups.has(baseId)) {
+      beamGroups.set(baseId, { story: m.story, segs: [], isPerimeter: false });
+    }
+    const grp = beamGroups.get(baseId);
+    grp.segs.push(m);
+    if (hasPerimeterFlag) {
+      if (m.is_perimeter) grp.isPerimeter = true;
+    } else {
+      const ni = slot.nodesById.get(m.i);
+      const nj = slot.nodesById.get(m.j);
+      if (ni && nj) {
+        const eps = 1e-3;
+        let onPerim = false;
+        if (specTopo && specXs && specYs) {
+          if (Math.abs(ni.y - nj.y) < eps) {
+            const iy = findGridIdx(specYs, ni.y);
+            const ix0 = findGridIdx(specXs, Math.min(ni.x, nj.x));
+            const ix1 = findGridIdx(specXs, Math.max(ni.x, nj.x));
+            if (iy >= 0 && ix0 >= 0 && ix1 === ix0 + 1) {
+              onPerim = specTopo.activeXBays.get(`${iy},${ix0}`) === true;
+            }
+          } else if (Math.abs(ni.x - nj.x) < eps) {
+            const ix = findGridIdx(specXs, ni.x);
+            const iy0 = findGridIdx(specYs, Math.min(ni.y, nj.y));
+            const iy1 = findGridIdx(specYs, Math.max(ni.y, nj.y));
+            if (ix >= 0 && iy0 >= 0 && iy1 === iy0 + 1) {
+              onPerim = specTopo.activeYBays.get(`${ix},${iy0}`) === true;
+            }
+          }
+        } else {
+          onPerim =
+            (Math.abs(ni.x - minX) < eps && Math.abs(nj.x - minX) < eps) ||
+            (Math.abs(ni.x - maxX) < eps && Math.abs(nj.x - maxX) < eps) ||
+            (Math.abs(ni.y - minY) < eps && Math.abs(nj.y - minY) < eps) ||
+            (Math.abs(ni.y - maxY) < eps && Math.abs(nj.y - maxY) < eps);
+        }
+        if (onPerim) grp.isPerimeter = true;
+      }
+    }
+  }
+
+  const storiesCount = Math.max(
+    1,
+    buildingSpec?.story_heights?.length ||
+      new Set(nodes.filter((n) => n.story > 0).map((n) => n.story)).size ||
+      1
+  );
+  const facadeStyle = runData?.telemetry?.facade_style || buildingSpec?.facade_style || "soft_story_plaza";
+  const facadeTex = getBuildingFacadeTexture(facadeStyle, storiesCount);
+  const texStories = Math.max(2, Math.min(8, Math.round(storiesCount)));
+  const facadeOp = getEffectiveFacadeOpacity();
+
+  for (const grp of beamGroups.values()) {
+    if (!grp.isPerimeter || !grp.segs.length) continue;
+    const endNodes = [];
+    for (const seg of grp.segs) {
+      if (colBelowByTopNodeId.has(seg.i) && !endNodes.includes(seg.i)) endNodes.push(seg.i);
+      if (colBelowByTopNodeId.has(seg.j) && !endNodes.includes(seg.j)) endNodes.push(seg.j);
+    }
+    if (endNodes.length < 2) continue;
+    const tlId = endNodes[0];
+    const trId = endNodes[1];
+    const blId = colBelowByTopNodeId.get(tlId);
+    const brId = colBelowByTopNodeId.get(trId);
+    const nBL = slot.nodesById.get(blId);
+    const nBR = slot.nodesById.get(brId);
+    const nTR = slot.nodesById.get(trId);
+    const nTL = slot.nodesById.get(tlId);
+    if (!nBL || !nBR || !nTR || !nTL) continue;
+
+    const pBL = toThreeVec(nBL, center);
+    const pBR = toThreeVec(nBR, center);
+    const pTR = toThreeVec(nTR, center);
+    const pTL = toThreeVec(nTL, center);
+
+    const s = grp.story;
+    const v0 = storiesCount === 1 ? 0 : (s - 1) / storiesCount;
+    const v1 = storiesCount === 1 ? 1 / texStories : s / storiesCount;
+
+    const quadGeo = new THREE.BufferGeometry();
+    quadGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          pBL.x, pBL.y, pBL.z,
+          pBR.x, pBR.y, pBR.z,
+          pTR.x, pTR.y, pTR.z,
+          pTL.x, pTL.y, pTL.z,
+        ]),
+        3
+      )
+    );
+    quadGeo.setAttribute(
+      "uv",
+      new THREE.BufferAttribute(new Float32Array([0, v0, 1, v0, 1, v1, 0, v1]), 2)
+    );
+    quadGeo.setIndex([0, 1, 2, 0, 2, 3]);
+    quadGeo.computeVertexNormals();
+
+    const facadeMat = new THREE.MeshStandardMaterial({
+      map: facadeTex,
+      transparent: true,
+      opacity: facadeOp,
+      roughness: facadeStyle === "modern_glass" ? 0.22 : 0.65,
+      metalness: facadeStyle === "modern_glass" ? 0.35 : 0.05,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const facadeMesh = new THREE.Mesh(quadGeo, facadeMat);
+    facadeMesh.visible = facadeOp > 0.005;
+    facadeMesh.renderOrder = 2;
+
+    const edgeGeo = new THREE.BufferGeometry();
+    edgeGeo.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        new Float32Array([
+          pBL.x, pBL.y, pBL.z, pBR.x, pBR.y, pBR.z,
+          pBR.x, pBR.y, pBR.z, pTR.x, pTR.y, pTR.z,
+          pTR.x, pTR.y, pTR.z, pTL.x, pTL.y, pTL.z,
+          pTL.x, pTL.y, pTL.z, pBL.x, pBL.y, pBL.z,
+        ]),
+        3
+      )
+    );
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: 0x475569,
+      transparent: true,
+      opacity: Math.min(0.45, facadeOp * 0.9),
+    });
+    facadeMesh.add(new THREE.LineSegments(edgeGeo, edgeMat));
+
+    slot.group.add(facadeMesh);
+    slot.facadeVisuals.push({
+      mesh: facadeMesh,
+      quadGeo,
+      edgeGeo,
+      material: facadeMat,
+      edgeMat,
+      i: blId,
+      j: brId,
+      k: trId,
+      l: tlId,
+      story: s,
+    });
   }
 
   updateFrameBounds(slot);
@@ -772,6 +1353,7 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     x: buildingSpec?.x_bays,
     y: buildingSpec?.y_bays,
     z: buildingSpec?.story_heights,
+    m: buildingSpec?.cell_mask || null,
   });
   if (fitCamera || state.lastBuildingKey !== buildingKey) {
     state.lastBuildingKey = buildingKey;
@@ -779,19 +1361,64 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
   }
 }
 
+function resolveSpecTopologyJs(spec) {
+  const nXBays = (spec?.x_bays || []).length;
+  const nYBays = (spec?.y_bays || []).length;
+  const mask = Array.isArray(spec?.cell_mask) && spec.cell_mask.length === nYBays ? spec.cell_mask : null;
+  const isCellActive = (iy, ix) => {
+    if (iy < 0 || iy >= nYBays || ix < 0 || ix >= nXBays) return false;
+    if (!mask) return true;
+    return Boolean(mask[iy]?.[ix]);
+  };
+  const activeCells = [];
+  const activeGridNodes = new Set();
+  const activeXBays = new Map();
+  const activeYBays = new Map();
+
+  for (let iy = 0; iy < nYBays; iy++) {
+    for (let ix = 0; ix < nXBays; ix++) {
+      if (isCellActive(iy, ix)) {
+        activeCells.push([iy, ix]);
+        activeGridNodes.add(`${ix},${iy}`);
+        activeGridNodes.add(`${ix + 1},${iy}`);
+        activeGridNodes.add(`${ix + 1},${iy + 1}`);
+        activeGridNodes.add(`${ix},${iy + 1}`);
+      }
+    }
+  }
+  for (let iy = 0; iy <= nYBays; iy++) {
+    for (let ix = 0; ix < nXBays; ix++) {
+      const a = isCellActive(iy - 1, ix);
+      const b = isCellActive(iy, ix);
+      if (a || b) activeXBays.set(`${iy},${ix}`, a !== b);
+    }
+  }
+  for (let ix = 0; ix <= nXBays; ix++) {
+    for (let iy = 0; iy < nYBays; iy++) {
+      const a = isCellActive(iy, ix - 1);
+      const b = isCellActive(iy, ix);
+      if (a || b) activeYBays.set(`${ix},${iy}`, a !== b);
+    }
+  }
+  return { activeCells, activeGridNodes, activeXBays, activeYBays };
+}
+
 function buildPreviewFromSpec(spec) {
   if (!spec) return;
+  updateCityLinkBanner(spec);
   const xs = [0], ys = [0], zs = [0];
   spec.x_bays.forEach((d) => xs.push(xs[xs.length - 1] + d));
   spec.y_bays.forEach((d) => ys.push(ys[ys.length - 1] + d));
   spec.story_heights.forEach((d) => zs.push(zs[zs.length - 1] + d));
 
+  const topo = resolveSpecTopologyJs(spec);
   const nodes = [];
   const lookup = new Map();
   let idx = 1;
   zs.forEach((z, iz) => {
     ys.forEach((y, iy) => {
       xs.forEach((x, ix) => {
+        if (!topo.activeGridNodes.has(`${ix},${iy}`)) return;
         const id = `n${idx++}`;
         lookup.set(`${ix},${iy},${iz}`, id);
         nodes.push({ id, x, y, z, story: iz });
@@ -800,9 +1427,24 @@ function buildPreviewFromSpec(spec) {
   });
 
   const members = [];
+  const previewActiveCells = [];
   for (let s = 1; s < zs.length; s++) {
+    for (const [iy, ix] of topo.activeCells) {
+      previewActiveCells.push({
+        story: s,
+        ix,
+        iy,
+        corners: [
+          lookup.get(`${ix},${iy},${s}`),
+          lookup.get(`${ix + 1},${iy},${s}`),
+          lookup.get(`${ix + 1},${iy + 1},${s}`),
+          lookup.get(`${ix},${iy + 1},${s}`),
+        ],
+      });
+    }
     for (let iy = 0; iy < ys.length; iy++) {
       for (let ix = 0; ix < xs.length; ix++) {
+        if (!topo.activeGridNodes.has(`${ix},${iy}`)) continue;
         members.push({
           id: `col_s${s}_x${ix}_y${iy}`,
           i: lookup.get(`${ix},${iy},${s - 1}`),
@@ -817,12 +1459,15 @@ function buildPreviewFromSpec(spec) {
     }
     for (let iy = 0; iy < ys.length; iy++) {
       for (let ix = 0; ix < xs.length - 1; ix++) {
+        const key = `${iy},${ix}`;
+        if (!topo.activeXBays.has(key)) continue;
         members.push({
           id: `beamX_s${s}_b${ix}_y${iy}`,
           i: lookup.get(`${ix},${iy},${s}`),
           j: lookup.get(`${ix + 1},${iy},${s}`),
           kind: "beam",
           story: s,
+          is_perimeter: topo.activeXBays.get(key),
           yielded: false,
           section_label: `RC Beam ${Math.round(spec.beam_w_m * 1000)}x${Math.round(spec.beam_h_m * 1000)}mm`,
           demand_ratio: 0,
@@ -831,12 +1476,15 @@ function buildPreviewFromSpec(spec) {
     }
     for (let ix = 0; ix < xs.length; ix++) {
       for (let iy = 0; iy < ys.length - 1; iy++) {
+        const key = `${ix},${iy}`;
+        if (!topo.activeYBays.has(key)) continue;
         members.push({
           id: `beamY_s${s}_b${iy}_x${ix}`,
           i: lookup.get(`${ix},${iy},${s}`),
           j: lookup.get(`${ix},${iy + 1},${s}`),
           kind: "beam",
           story: s,
+          is_perimeter: topo.activeYBays.get(key),
           yielded: false,
           section_label: `RC Beam ${Math.round(spec.beam_w_m * 1000)}x${Math.round(spec.beam_h_m * 1000)}mm`,
           demand_ratio: 0,
@@ -844,7 +1492,13 @@ function buildPreviewFromSpec(spec) {
       }
     }
   }
-  buildSlotFromRun(primarySlot, nodes, members, spec, null, true);
+  buildSlotFromRun(primarySlot, nodes, members, spec, {
+    telemetry: {
+      active_cells: previewActiveCells,
+      facade_style: spec.facade_style || "soft_story_plaza",
+      footprint_shape: spec.footprint_shape || "Rect",
+    },
+  }, true);
 }
 
 function updatePhaseTag(phase) {
@@ -976,6 +1630,78 @@ function updateModalSelectorButtons(runData) {
   });
 }
 
+const _slabEdgePairs = [
+  [0, 1], [1, 2], [2, 3], [3, 0],
+  [4, 5], [5, 6], [6, 7], [7, 4],
+  [0, 4], [1, 5], [2, 6], [3, 7],
+];
+
+function syncSlabsAndFacadesForSlot(slot, interpPos) {
+  for (const slab of slot.slabMeshes || []) {
+    if (slab.quadGeo && Array.isArray(slab.corners)) {
+      const pts = slab.corners.map((cid) => interpPos.get(cid));
+      if (pts.some((p) => !p)) continue;
+      const t = slab.thickness || 0.12;
+      const pos = slab.quadGeo.attributes.position;
+      for (let k = 0; k < 4; k++) {
+        pos.setXYZ(k, pts[k].x, pts[k].y, pts[k].z);
+        pos.setXYZ(k + 4, pts[k].x, pts[k].y - t, pts[k].z);
+      }
+      pos.needsUpdate = true;
+      if (slab.edgeGeo) {
+        const ePos = slab.edgeGeo.attributes.position;
+        for (let idx = 0; idx < _slabEdgePairs.length; idx++) {
+          const [a, b] = _slabEdgePairs[idx];
+          const pa = pts[a % 4];
+          const pb = pts[b % 4];
+          ePos.setXYZ(idx * 2, pa.x, a >= 4 ? pa.y - t : pa.y, pa.z);
+          ePos.setXYZ(idx * 2 + 1, pb.x, b >= 4 ? pb.y - t : pb.y, pb.z);
+        }
+        ePos.needsUpdate = true;
+      }
+    } else if (Array.isArray(slab.nodeIds)) {
+      let sx = 0, sz = 0, sy = 0, count = 0;
+      for (const nid of slab.nodeIds) {
+        const n = slot.nodesById.get(nid);
+        const p = interpPos.get(nid);
+        if (n && p) {
+          sx += p.x - (n.x - slot.center.x);
+          sz += p.z - (n.y - slot.center.y);
+          sy += p.y - 0.06;
+          count++;
+        }
+      }
+      if (count > 0) slab.mesh.position.set(sx / count, sy / count, sz / count);
+    }
+  }
+
+  for (const fv of slot.facadeVisuals || []) {
+    const pi = interpPos.get(fv.i);
+    const pj = interpPos.get(fv.j);
+    const pk = interpPos.get(fv.k);
+    const pl = interpPos.get(fv.l);
+    if (!pi || !pj || !pk || !pl) continue;
+    const qPos = fv.quadGeo.attributes.position;
+    qPos.setXYZ(0, pi.x, pi.y, pi.z);
+    qPos.setXYZ(1, pj.x, pj.y, pj.z);
+    qPos.setXYZ(2, pk.x, pk.y, pk.z);
+    qPos.setXYZ(3, pl.x, pl.y, pl.z);
+    qPos.needsUpdate = true;
+    if (fv.edgeGeo) {
+      const ePos = fv.edgeGeo.attributes.position;
+      ePos.setXYZ(0, pi.x, pi.y, pi.z);
+      ePos.setXYZ(1, pj.x, pj.y, pj.z);
+      ePos.setXYZ(2, pj.x, pj.y, pj.z);
+      ePos.setXYZ(3, pk.x, pk.y, pk.z);
+      ePos.setXYZ(4, pk.x, pk.y, pk.z);
+      ePos.setXYZ(5, pl.x, pl.y, pl.z);
+      ePos.setXYZ(6, pl.x, pl.y, pl.z);
+      ePos.setXYZ(7, pi.x, pi.y, pi.z);
+      ePos.needsUpdate = true;
+    }
+  }
+}
+
 function applyModalFrameToSlot(slot, modeIdx, tSec) {
   const modes = slot.runData?.telemetry?.modes;
   if (!modes || !modes[modeIdx]) return;
@@ -999,8 +1725,30 @@ function applyModalFrameToSlot(slot, modeIdx, tSec) {
     const p1 = interpPos.get(mv.i);
     const p2 = interpPos.get(mv.j);
     if (!p1 || !p2) continue;
-    if (mv.isIsolator) return;
-  if (mv.isDamper) {
+    if (mv.isInfill) {
+      const pk = interpPos.get(mv.k);
+      const pl = interpPos.get(mv.l);
+      if (pk && pl && mv.quadGeo && mv.edgeGeo) {
+        const qPos = mv.quadGeo.attributes.position;
+        qPos.setXYZ(0, p1.x, p1.y, p1.z);
+        qPos.setXYZ(1, p2.x, p2.y, p2.z);
+        qPos.setXYZ(2, pk.x, pk.y, pk.z);
+        qPos.setXYZ(3, pl.x, pl.y, pl.z);
+        qPos.needsUpdate = true;
+        const ePos = mv.edgeGeo.attributes.position;
+        ePos.setXYZ(0, p1.x, p1.y, p1.z);
+        ePos.setXYZ(1, pk.x, pk.y, pk.z);
+        ePos.setXYZ(2, p2.x, p2.y, p2.z);
+        ePos.setXYZ(3, pl.x, pl.y, pl.z);
+        ePos.needsUpdate = true;
+      }
+      continue;
+    }
+    if (mv.isIsolator) {
+      positionIsolatorGroup(mv.group, p1, p2, mv.collar, mv.topFlange, mv.rubber, mv.botFlange);
+      continue;
+    }
+    if (mv.isDamper) {
       positionDamperGroup(mv.group, p1, p2);
     } else {
       positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
@@ -1014,20 +1762,7 @@ function applyModalFrameToSlot(slot, modeIdx, tSec) {
     }
   }
 
-  for (const slab of slot.slabMeshes) {
-    let sx = 0, sz = 0, sy = 0, count = 0;
-    for (const nid of slab.nodeIds) {
-      const n = slot.nodesById.get(nid);
-      const p = interpPos.get(nid);
-      if (n && p) {
-        sx += p.x - (n.x - slot.center.x);
-        sz += p.z - (n.y - slot.center.y);
-        sy += p.y - 0.06;
-        count++;
-      }
-    }
-    if (count > 0) slab.mesh.position.set(sx / count, sy / count, sz / count);
-  }
+  syncSlabsAndFacadesForSlot(slot, interpPos);
 }
 
 function applyInterpolatedFrameToSlot(slot, tSec) {
@@ -1114,20 +1849,7 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
     }
   }
 
-  for (const slab of slot.slabMeshes) {
-    let sx = 0, sz = 0, sy = 0, count = 0;
-    for (const nid of slab.nodeIds) {
-      const n = slot.nodesById.get(nid);
-      const p = interpPos.get(nid);
-      if (n && p) {
-        sx += p.x - (n.x - slot.center.x);
-        sz += p.z - (n.y - slot.center.y);
-        sy += p.y - 0.06;
-        count++;
-      }
-    }
-    if (count > 0) slab.mesh.position.set(sx / count, sy / count, sz / count);
-  }
+  syncSlabsAndFacadesForSlot(slot, interpPos);
 
   return { i0, i1, alpha };
 }
@@ -1672,6 +2394,7 @@ async function selectRun(runId, preserveCamera = true) {
   const fullRun = await fetchRunCached(runId);
   if (!fullRun) return;
   state.activeRun = fullRun;
+  updateCityLinkBanner(fullRun.building_spec);
 
   // Ensure baselineSlot is populated for lockstep split-screen
   const baseSummary = state.sessionRuns.find((r) => r.iteration === 0);
@@ -2290,6 +3013,7 @@ el.btnViewSingle.addEventListener("click", () => {
   state.viewMode = "single";
   el.btnViewSingle.classList.add("active");
   el.btnViewSplit.classList.remove("active");
+  resetRendererFullViewport();
   updateSplitOverlayGeometry();
   frameBuildingCamera(false);
 });
@@ -2651,6 +3375,7 @@ el.gmFileInput?.addEventListener("change", (e) => {
 el.btnSampleAt2?.addEventListener("click", loadSampleAt2);
 
 el.btnViewModal?.addEventListener("click", () => {
+  if (state.bayEditorActive) setBayEditorActive(false);
   state.viewMode = "modal";
   state.playing = false;
   el.btnPlay.textContent = "Play";
@@ -2665,6 +3390,9 @@ el.btnViewModal?.addEventListener("click", () => {
   el.modalSelectorStrip?.classList.remove("hidden");
   el.feaStressLegend?.classList.add("hidden");
   updateModalSelectorButtons(state.activeRun);
+  applyFacadeOpacityToSlots();
+  resetRendererFullViewport();
+  updateSplitOverlayGeometry();
   frameBuildingCamera(false);
 });
 
@@ -2676,6 +3404,7 @@ el.btnViewSingle?.addEventListener("click", () => {
   el.phasingBar?.classList.add("hidden");
   restoreSlotFrom4D(primarySlot);
   el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+  applyFacadeOpacityToSlots();
 });
 
 el.btnViewSplit?.addEventListener("click", () => {
@@ -2686,6 +3415,7 @@ el.btnViewSplit?.addEventListener("click", () => {
   el.phasingBar?.classList.add("hidden");
   restoreSlotFrom4D(primarySlot);
   el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+  applyFacadeOpacityToSlots();
 });
 
 el.btnStressHeatmap?.addEventListener("click", () => {
@@ -2755,14 +3485,49 @@ el.btnShake.addEventListener("click", () => {
 
 window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
-  updateSplitOverlayGeometry();
-  frameBuildingCamera(state.viewMode === "split");
+  if (state.workspaceMode === "building") {
+    if (state.viewMode !== "split") {
+      resetRendererFullViewport();
+    }
+    updateSplitOverlayGeometry();
+    frameBuildingCamera(state.viewMode === "split");
+  }
 });
 
 // Render Loop (Single View + Lockstep Split-Screen Scissor Viewports)
 let lastTick = performance.now();
+let tier2RafId = null;
+
+function resetRendererFullViewport() {
+  const w = window.innerWidth;
+  const h = Math.max(1, window.innerHeight);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, w, h);
+  renderer.setScissor(0, 0, w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+
+function stopTier2RenderLoop() {
+  if (tier2RafId !== null) {
+    cancelAnimationFrame(tier2RafId);
+    tier2RafId = null;
+  }
+}
+
+function startTier2RenderLoop() {
+  if (state.workspaceMode !== "building") return;
+  if (tier2RafId !== null) return;
+  lastTick = performance.now();
+  tier2RafId = requestAnimationFrame(animate);
+}
+
 function animate(now) {
-  requestAnimationFrame(animate);
+  if (state.workspaceMode !== "building") {
+    tier2RafId = null;
+    return;
+  }
+  tier2RafId = requestAnimationFrame(animate);
   const dt = Math.min(0.05, (now - lastTick) * 0.001);
   lastTick = now;
 
@@ -2866,14 +3631,7 @@ function clearBayHoverMeshes() {
 function clearDraftPlanGroup() {
   if (!state.draftPlanGroup) return;
   primarySlot.group.remove(state.draftPlanGroup);
-  state.draftPlanGroup.traverse((obj) => {
-    if (obj.geometry && obj.geometry !== UNIT_BOX && obj.geometry !== UNIT_BOX_EDGES && obj.geometry !== UNIT_CYL) {
-      obj.geometry.dispose();
-    }
-    if (obj.material && obj.material !== MAT_BRACE && obj.material !== MAT_BRACE_EDGE && obj.material !== MAT_DAMPER_ROD && obj.material !== MAT_DAMPER_BARREL) {
-      obj.material.dispose();
-    }
-  });
+  disposeObjectTree(state.draftPlanGroup);
   state.draftPlanGroup = null;
 }
 
@@ -2895,6 +3653,19 @@ function makeBayDescriptor(spec, xs, ys, zs, center, story, axis, bayIndex, grid
   return { story, axis: "Y", bay_index: bayIndex, grid_line: gridLine, w, h, center: pos, rotY: Math.PI / 2 };
 }
 
+function isBayActiveInMask(spec, axis, bayIndex, gridLine) {
+  const nXBays = (spec?.x_bays || []).length;
+  const nYBays = (spec?.y_bays || []).length;
+  const mask = Array.isArray(spec?.cell_mask) && spec.cell_mask.length === nYBays ? spec.cell_mask : null;
+  if (!mask) return true;
+  const isCellActive = (iy, ix) =>
+    iy >= 0 && iy < nYBays && ix >= 0 && ix < nXBays && Boolean(mask[iy]?.[ix]);
+  if (axis === "X") {
+    return isCellActive(gridLine - 1, bayIndex) || isCellActive(gridLine, bayIndex);
+  }
+  return isCellActive(bayIndex, gridLine - 1) || isCellActive(bayIndex, gridLine);
+}
+
 function buildBayHitMeshes(spec) {
   clearBayHitMeshes();
   if (!spec) return;
@@ -2909,6 +3680,7 @@ function buildBayHitMeshes(spec) {
   for (let s = 1; s <= spec.story_heights.length; s++) {
     for (let gl = 0; gl <= spec.y_bays.length; gl++) {
       for (let bi = 0; bi < spec.x_bays.length; bi++) {
+        if (!isBayActiveInMask(spec, "X", bi, gl)) continue;
         const bay = makeBayDescriptor(spec, xs, ys, zs, center, s, "X", bi, gl);
         const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bay.w, bay.h), hitMat.clone());
         mesh.position.copy(bay.center);
@@ -2920,6 +3692,7 @@ function buildBayHitMeshes(spec) {
     }
     for (let gl = 0; gl <= spec.x_bays.length; gl++) {
       for (let bi = 0; bi < spec.y_bays.length; bi++) {
+        if (!isBayActiveInMask(spec, "Y", bi, gl)) continue;
         const bay = makeBayDescriptor(spec, xs, ys, zs, center, s, "Y", bi, gl);
         const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bay.w, bay.h), hitMat.clone());
         mesh.position.copy(bay.center);
@@ -2938,7 +3711,12 @@ function getMirroredTargets(bay, spec) {
   if (!el.chkBayMirror?.checked || !spec) return targets;
   const maxGrid = bay.axis === "X" ? spec.y_bays.length : spec.x_bays.length;
   const mirrorLine = maxGrid - bay.grid_line;
-  if (mirrorLine !== bay.grid_line && mirrorLine >= 0 && mirrorLine <= maxGrid) {
+  if (
+    mirrorLine !== bay.grid_line &&
+    mirrorLine >= 0 &&
+    mirrorLine <= maxGrid &&
+    isBayActiveInMask(spec, bay.axis, bay.bay_index, mirrorLine)
+  ) {
     const { xs, ys, zs, center } = computeSpecAxes(spec);
     targets.push(makeBayDescriptor(spec, xs, ys, zs, center, bay.story, bay.axis, bay.bay_index, mirrorLine));
   }
@@ -3140,11 +3918,16 @@ function setBayEditorActive(active) {
   if (active) {
     if (state.viewMode !== "single") {
       state.viewMode = "single";
+      stop4DPlayback();
       el.btnViewSingle?.classList.add("active");
       el.btnViewSplit?.classList.remove("active");
       el.btnViewModal?.classList.remove("active");
+      el.btnView4d?.classList.remove("active");
       el.modalSelectorStrip?.classList.add("hidden");
+      el.phasingBar?.classList.add("hidden");
+      restoreSlotFrom4D(primarySlot);
       el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
+      resetRendererFullViewport();
       updateSplitOverlayGeometry();
       frameBuildingCamera(false);
     }
@@ -3160,6 +3943,7 @@ function setBayEditorActive(active) {
     buildBayHitMeshes(getActiveBuildingSpec());
     renderDraftPlanInViewport();
     updateBayDraftReadout();
+    applyFacadeOpacityToSlots();
   } else {
     el.baySandboxBar?.classList.add("hidden");
     el.bayHoverTooltip?.classList.add("hidden");
@@ -3174,11 +3958,16 @@ function setBayEditorActive(active) {
     if (state.activeRun) {
       applyInterpolatedFrameToSlot(primarySlot, state.playheadSec);
     }
+    applyFacadeOpacityToSlots();
   }
 }
 
 el.btnBayEditor?.addEventListener("click", () => {
   setBayEditorActive(!state.bayEditorActive);
+});
+
+el.btnViewSingle?.addEventListener("click", () => {
+  if (state.bayEditorActive) setBayEditorActive(false);
 });
 
 el.btnViewSplit?.addEventListener("click", () => {
@@ -3505,11 +4294,30 @@ function setWorkspaceMode(mode) {
   el.btnWsDistrict?.classList.toggle("active", isDistrict);
 
   const cityOverlay = el.cityMapOverlay || document.getElementById("city-map-overlay");
+  const viewportWrap = document.getElementById("viewport-wrap");
   if (cityOverlay) {
+    cityOverlay.classList.remove("is-fading");
     cityOverlay.classList.toggle("hidden", !isCityMap);
   }
   if (el.districtTriageOverlay) {
     el.districtTriageOverlay.classList.toggle("hidden", !isDistrict);
+  }
+
+  if (isBuilding) {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    if (state.viewMode !== "split") {
+      resetRendererFullViewport();
+    } else {
+      renderer.setScissorTest(false);
+    }
+    updateSplitOverlayGeometry();
+    startTier2RenderLoop();
+    requestAnimationFrame(() => {
+      viewportWrap?.classList.remove("is-fading");
+    });
+  } else {
+    stopTier2RenderLoop();
+    resetRendererFullViewport();
   }
 
   window.setCityMapActive?.(isCityMap);
@@ -3532,25 +4340,110 @@ function setWorkspaceMode(mode) {
   }
 }
 
+function updateCityLinkBanner(spec) {
+  if (!el.cityLinkBanner) return;
+  const originId = spec?.origin_city_building_id;
+  if (!originId) {
+    el.cityLinkBanner.classList.add("hidden");
+    return;
+  }
+  const name = spec.name || originId;
+  const shape = spec.footprint_shape || "Rect";
+  if (el.cityLinkLabel) {
+    el.cityLinkLabel.textContent = `LINKED CITY ASSET: ${name} (${shape})`;
+  }
+  el.cityLinkBanner.classList.remove("hidden");
+}
+
 /** Bridge from Tier 1 City Map into Tier 2 Building Audit Split Compare. */
 window.loadTier2SessionFromCityMap = async function loadTier2SessionFromCityMap(data) {
   if (!data?.session_id) return;
-  if (el.btnWsBuilding) {
-    el.btnWsBuilding.click();
-  } else {
-    setWorkspaceMode("building");
-  }
-  await refreshSessions();
-  await loadSessionDetail(data.session_id);
-  const buildingName = data.building_spec?.name || state.activeRun?.building_spec?.name;
-  if (buildingName && el.contextLabel) {
-    const gmId = state.activeRun?.ground_motion_id || data.building_spec?.ground_motion_id || "";
-    el.contextLabel.textContent = gmId ? `${buildingName} @ ${gmId}` : buildingName;
-  }
-  if (el.btnViewSplit) {
-    el.btnViewSplit.click();
+  const viewportWrap = document.getElementById("viewport-wrap");
+  const cityOverlay = el.cityMapOverlay || document.getElementById("city-map-overlay");
+
+  viewportWrap?.classList.add("is-fading");
+  cityOverlay?.classList.add("is-fading");
+
+  try {
+    await refreshSessions();
+    await loadSessionDetail(data.session_id);
+    const spec = data.building_spec || state.activeRun?.building_spec;
+    updateCityLinkBanner(spec);
+    const buildingName = spec?.name;
+    if (buildingName && el.contextLabel) {
+      const gmId = state.activeRun?.ground_motion_id || spec?.ground_motion_id || "";
+      el.contextLabel.textContent = gmId ? `${buildingName} @ ${gmId}` : buildingName;
+    }
+
+    if (el.btnViewSplit) {
+      el.btnViewSplit.click();
+    } else {
+      state.viewMode = "split";
+      updateSplitOverlayGeometry();
+    }
+
+    if (el.btnWsBuilding) {
+      el.btnWsBuilding.click();
+    } else {
+      setWorkspaceMode("building");
+    }
+
+    updateFrameBounds(primarySlot);
+    frameBuildingCamera(state.viewMode === "split");
+    requestAnimationFrame(() => {
+      updateFrameBounds(primarySlot);
+      frameBuildingCamera(state.viewMode === "split");
+      viewportWrap?.classList.remove("is-fading");
+    });
+  } catch (err) {
+    cityOverlay?.classList.remove("is-fading");
+    viewportWrap?.classList.remove("is-fading");
+    throw err;
   }
 };
+
+el.btnVerifySyncCity?.addEventListener("click", () => {
+  const spec = state.activeRun?.building_spec;
+  const originId = spec?.origin_city_building_id;
+  if (!originId) return;
+  const s = state.activeRun?.summary || {};
+  const driftPct = s.max_drift_pct != null ? Number(s.max_drift_pct) : null;
+  const costUsd = s.estimated_retrofit_cost_usd != null ? Number(s.estimated_retrofit_cost_usd) : 0;
+  const strategyLabel = state.activeRun?.label || s.label || "Tier 2 OpenSeesPy Verified";
+  const passesCode = Boolean(s.passes_code);
+
+  window.markCityBuildingVerified?.(originId, {
+    drift_pct: driftPct,
+    cost_usd: costUsd,
+    strategy_label: strategyLabel,
+    passes_code: passesCode,
+  });
+
+  const wsCityBtn = el.btnWsCitymap || document.getElementById("btn-ws-citymap");
+  if (wsCityBtn) wsCityBtn.click();
+  else setWorkspaceMode("citymap");
+
+  window.focusCityBuilding?.(originId);
+});
+
+el.btnReturnCityMap?.addEventListener("click", () => {
+  const originId = state.activeRun?.building_spec?.origin_city_building_id;
+  const wsCityBtn = el.btnWsCitymap || document.getElementById("btn-ws-citymap");
+  if (wsCityBtn) wsCityBtn.click();
+  else setWorkspaceMode("citymap");
+
+  if (originId) {
+    window.focusCityBuilding?.(originId);
+  }
+});
+
+el.inpFacadeXray?.addEventListener("input", () => {
+  const pct = Math.max(0, Math.min(100, Number(el.inpFacadeXray.value ?? 25)));
+  state.facadeOpacity = pct / 100;
+  if (el.valFacadeXray) el.valFacadeXray.textContent = `${Math.round(pct)}%`;
+  updateSliderFill(el.inpFacadeXray);
+  applyFacadeOpacityToSlots();
+});
 
 function renderDistrictPortfolio(data) {
   if (!data) return;
@@ -3892,6 +4785,12 @@ el.selectSiteClass?.addEventListener("change", () => updateBcpHazardReadout(fals
 async function init() {
   updateSliderFill(el.scrubber);
   updateSliderFill(el.scaleSlider);
+  if (el.inpFacadeXray) {
+    const pct = Math.max(0, Math.min(100, Number(el.inpFacadeXray.value ?? 25)));
+    state.facadeOpacity = pct / 100;
+    if (el.valFacadeXray) el.valFacadeXray.textContent = `${Math.round(pct)}%`;
+    updateSliderFill(el.inpFacadeXray);
+  }
 
   const [healthResp, catResp] = await Promise.all([fetch("/api/health"), fetch("/api/catalog")]);
   if (healthResp.ok) {
@@ -3937,7 +4836,7 @@ async function init() {
     await loadSessionDetail(sessions[0].session_id);
   }
 
-  requestAnimationFrame(animate);
+  startTier2RenderLoop();
 }
 
 // =========================================================================
@@ -3962,10 +4861,12 @@ function clear4DTempGroups(slot) {
   if (!slot?.group) return;
   if (slot.shoringGroup) {
     slot.group.remove(slot.shoringGroup);
+    disposeObjectTree(slot.shoringGroup);
     slot.shoringGroup = null;
   }
   if (slot.pedestalGroup) {
     slot.group.remove(slot.pedestalGroup);
+    disposeObjectTree(slot.pedestalGroup);
     slot.pedestalGroup = null;
   }
 }
@@ -4174,6 +5075,7 @@ function apply4DPhaseToSlot(slot, phaseIdx) {
 }
 
 el.btnView4d?.addEventListener("click", () => {
+  if (state.bayEditorActive) setBayEditorActive(false);
   state.viewMode = "4d";
   state.playing = false;
   if (el.btnPlay) el.btnPlay.textContent = "Play";
@@ -4189,6 +5091,8 @@ el.btnView4d?.addEventListener("click", () => {
   el.feaStressLegend?.classList.add("hidden");
   el.phasingBar?.classList.remove("hidden");
 
+  applyFacadeOpacityToSlots();
+  resetRendererFullViewport();
   updateSplitOverlayGeometry();
   frameBuildingCamera(false);
   if (primarySlot.runData) {
