@@ -49,6 +49,15 @@ const el = {
   btnViewSingle: document.getElementById("btn-view-single"),
   btnViewSplit: document.getElementById("btn-view-split"),
   btnViewModal: document.getElementById("btn-view-modal"),
+  btnView4d: document.getElementById("btn-view-4d"),
+  phasingBar: document.getElementById("phasing-bar"),
+  btn4dP1: document.getElementById("btn-4d-p1"),
+  btn4dP2: document.getElementById("btn-4d-p2"),
+  btn4dP3: document.getElementById("btn-4d-p3"),
+  btn4dP4: document.getElementById("btn-4d-p4"),
+  btn4dPlay: document.getElementById("btn-4d-play"),
+  phasingCaption: document.getElementById("phasing-caption"),
+  phasingSignoffBadge: document.getElementById("phasing-signoff-badge"),
   btnStressHeatmap: document.getElementById("btn-stress-heatmap"),
   btnBayEditor: document.getElementById("btn-bay-editor"),
   bayHoverTooltip: document.getElementById("bay-hover-tooltip"),
@@ -108,6 +117,10 @@ const el = {
   btnSampleAt2: document.getElementById("btn-sample-at2"),
   gmCustomBadge: document.getElementById("gm-custom-badge"),
   selectSiteClass: document.getElementById("select-site-class"),
+  selectCity: document.getElementById("select-city"),
+  selectRiskCategory: document.getElementById("select-risk-category"),
+  bcpHazardReadout: document.getElementById("bcp-hazard-readout"),
+  chkMasonryInfill: document.getElementById("chk-masonry-infill"),
   chkAftershock: document.getElementById("chk-aftershock"),
   chkNoS1Braces: document.getElementById("chk-no-s1-braces"),
   btnTarget20: document.getElementById("btn-target-20"),
@@ -212,6 +225,12 @@ const el = {
   auditAisc: document.getElementById("audit-aisc"),
   auditHash: document.getElementById("audit-hash"),
   auditNotice: document.getElementById("audit-notice"),
+  btnToggleClauses: document.getElementById("btn-toggle-clauses"),
+  auditClausesList: document.getElementById("audit-clauses-list"),
+  phasingStrip: document.getElementById("phasing-strip"),
+  poBuildTime: document.getElementById("po-build-time"),
+  poShopDowntime: document.getElementById("po-shop-downtime"),
+  poDisruptionLoss: document.getElementById("po-disruption-loss"),
 };
 
 function escapeHtml(str) {
@@ -623,6 +642,64 @@ function buildSlotFromRun(slot, nodes, members, buildingSpec, runData = null, fi
     let widthX = m.section_w_m || colW;
     let depthZ = m.section_h_m || colW;
 
+    if (m.kind === "infill") {
+      const nk = nodesById.get(m.k);
+      const nl = nodesById.get(m.l);
+      if (!nk || !nl) continue;
+      const pi = toThreeVec(ni, center);
+      const pj = toThreeVec(nj, center);
+      const pk = toThreeVec(nk, center);
+      const pl = toThreeVec(nl, center);
+      const quadGeo = new THREE.BufferGeometry();
+      const verts = new Float32Array([
+        pi.x, pi.y, pi.z,
+        pj.x, pj.y, pj.z,
+        pk.x, pk.y, pk.z,
+        pl.x, pl.y, pl.z,
+      ]);
+      quadGeo.setAttribute("position", new THREE.BufferAttribute(verts, 3));
+      quadGeo.setIndex([0, 1, 2, 0, 2, 3]);
+      quadGeo.computeVertexNormals();
+      const quadMat = new THREE.MeshBasicMaterial({
+        color: 0xc27d5a,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(quadGeo, quadMat);
+      mesh.userData = { memberMeta: m, memberIdx, baseMat: quadMat };
+
+      const edgeGeo = new THREE.BufferGeometry();
+      const edgeVerts = new Float32Array([
+        pi.x, pi.y, pi.z,
+        pk.x, pk.y, pk.z,
+        pj.x, pj.y, pj.z,
+        pl.x, pl.y, pl.z,
+      ]);
+      edgeGeo.setAttribute("position", new THREE.BufferAttribute(edgeVerts, 3));
+      const edgeMat = new THREE.LineBasicMaterial({ color: 0x9a5b3e });
+      mesh.add(new THREE.LineSegments(edgeGeo, edgeMat));
+
+      slot.group.add(mesh);
+      slot.pickables.push(mesh);
+      slot.memberVisuals.push({
+        isInfill: true,
+        isDamper: false,
+        mesh,
+        quadGeo,
+        edgeGeo,
+        baseColorHex: 0xc27d5a,
+        memberIdx,
+        i: m.i,
+        j: m.j,
+        k: m.k,
+        l: m.l,
+        meta: m,
+      });
+      continue;
+    }
+
     if (m.kind === "brace") {
       mat = MAT_BRACE;
       edgeMat = MAT_BRACE_EDGE;
@@ -809,6 +886,16 @@ function applyStressColorToMember(mv, dcr) {
 
   const mat = mv.mesh?.material;
   if (!mat) return;
+  if (mv.isInfill) {
+    if (v >= 1.0) {
+      const t = Math.min(1, (v - 1.0) / 0.5);
+      _cTemp.copy(_cAmber).lerp(_cVermilion, t);
+    } else {
+      _cTemp.setHex(0xc27d5a).lerp(_cAmber, THREE.MathUtils.clamp(v, 0, 1));
+    }
+    mat.color.copy(_cTemp);
+    return;
+  }
   if (mv.meta.kind === "brace") {
     if (v <= 0.7) {
       _cTemp.copy(_cBraceBase).lerp(_cBraceElectric, v / 0.7);
@@ -854,6 +941,7 @@ function restoreMemberStaticColor(mv) {
   const mat = mv.mesh?.material;
   if (!mat) return;
   mat.color.setHex(mv.baseColorHex || 0xa3abb5);
+  if (mv.isInfill) return;
   if (mv.meta.yielded) {
     mat.emissive.setHex(0xb91c1c);
     mat.emissiveIntensity = 0.25;
@@ -985,7 +1073,24 @@ function applyInterpolatedFrameToSlot(slot, tSec) {
     const p1 = interpPos.get(mv.i);
     const p2 = interpPos.get(mv.j);
     if (!p1 || !p2) continue;
-    if (mv.isIsolator) positionIsolatorGroup(mv.group, p1, p2, mv.collar, mv.topFlange, mv.rubber, mv.botFlange);
+    if (mv.isInfill) {
+      const pk = interpPos.get(mv.k);
+      const pl = interpPos.get(mv.l);
+      if (pk && pl && mv.quadGeo && mv.edgeGeo) {
+        const qPos = mv.quadGeo.attributes.position;
+        qPos.setXYZ(0, p1.x, p1.y, p1.z);
+        qPos.setXYZ(1, p2.x, p2.y, p2.z);
+        qPos.setXYZ(2, pk.x, pk.y, pk.z);
+        qPos.setXYZ(3, pl.x, pl.y, pl.z);
+        qPos.needsUpdate = true;
+        const ePos = mv.edgeGeo.attributes.position;
+        ePos.setXYZ(0, p1.x, p1.y, p1.z);
+        ePos.setXYZ(1, pk.x, pk.y, pk.z);
+        ePos.setXYZ(2, p2.x, p2.y, p2.z);
+        ePos.setXYZ(3, pl.x, pl.y, pl.z);
+        ePos.needsUpdate = true;
+      }
+    } else if (mv.isIsolator) positionIsolatorGroup(mv.group, p1, p2, mv.collar, mv.topFlange, mv.rubber, mv.botFlange);
     else if (mv.isDamper) positionDamperGroup(mv.group, p1, p2);
     else positionPrismMesh(mv.mesh, p1, p2, mv.widthX, mv.depthZ);
 
@@ -1117,8 +1222,9 @@ function renderSpectrumChart() {
 
   const periods = spec.periods_s;
   const sas = spec.sa_g;
+  const bcpSas = Array.isArray(spec.bcp_design_sa_g) ? spec.bcp_design_sa_g : null;
   const maxT = 2.5;
-  const maxSa = Math.max(0.8, ...sas) * 1.15;
+  const maxSa = Math.max(0.8, ...sas, ...(bcpSas || [])) * 1.15;
 
   const W = 290, H = 165, padL = 34, padR = 14, padT = 18, padB = 24;
   const sx = (t) => padL + (t / maxT) * (W - padL - padR);
@@ -1131,6 +1237,19 @@ function renderSpectrumChart() {
     pts.push(`${i === 0 ? "M" : "L"}${sx(t).toFixed(1)},${sy(sas[i]).toFixed(1)}`);
   }
   const specPath = pts.join(" ");
+
+  let bcpPathHtml = "";
+  if (bcpSas && bcpSas.length) {
+    const bPts = [];
+    for (let i = 0; i < Math.min(periods.length, bcpSas.length); i++) {
+      const t = periods[i];
+      if (t > maxT) break;
+      bPts.push(`${i === 0 ? "M" : "L"}${sx(t).toFixed(1)},${sy(bcpSas[i]).toFixed(1)}`);
+    }
+    if (bPts.length) {
+      bcpPathHtml = `<path d="${bPts.join(" ")}" fill="none" stroke="#047857" stroke-width="1.6" stroke-dasharray="4 3"/>`;
+    }
+  }
 
   const t1Base = state.baselineRun?.summary?.T1_sec;
   const saBase = state.baselineRun?.summary?.sa_at_T1_g;
@@ -1160,6 +1279,7 @@ function renderSpectrumChart() {
       <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#CBD2DC" stroke-width="1"/>
       <path d="${specPath}" fill="none" stroke="#0F172A" stroke-width="1.8"/>
+      ${bcpPathHtml}
       ${markersHtml}
       <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">T = 2.50s</text>
       <text x="${padL - 4}" y="${padT + 6}" text-anchor="end" font-size="8" fill="#64748B" font-family="JetBrains Mono">${maxSa.toFixed(1)}g</text>
@@ -1387,6 +1507,60 @@ function renderCodeAudit(run) {
       audit.notice ||
       audit.preliminary_notice ||
       "PRELIMINARY DESIGN — REQUIRES LICENSED PEC/PE REVIEW";
+  }
+
+  // Clause-level audit breakdown
+  const clauses = Array.isArray(audit.clauses) ? audit.clauses : [];
+  if (el.btnToggleClauses) {
+    el.btnToggleClauses.textContent = `Inspect Clauses (${clauses.length})`;
+    el.btnToggleClauses.disabled = clauses.length === 0;
+  }
+  if (el.auditClausesList) {
+    if (clauses.length === 0) {
+      el.auditClausesList.innerHTML = `<div class="empty-hint">No clause-level breakdown available.</div>`;
+    } else {
+      el.auditClausesList.innerHTML = clauses
+        .map((c) => {
+          const status = String(c.status || (c.ok === false ? "FAIL" : "PASS")).toUpperCase();
+          const badgeCls = status === "FAIL" ? "badge-fail" : status === "WARN" ? "badge-amber" : "badge-pass";
+          const measured = c.measured_value != null ? escapeHtml(String(c.measured_value)) : "--";
+          const limit = c.limit_value != null ? escapeHtml(String(c.limit_value)) : "--";
+          return `
+            <div class="audit-clause-item">
+              <div class="audit-clause-head">
+                <span class="mono-xs"><strong>${escapeHtml(c.code_ref || "CODE")}</strong> · ${escapeHtml(c.title || "")}</span>
+                <span class="micro-badge ${badgeCls}">${escapeHtml(status)}</span>
+              </div>
+              <div class="audit-clause-vals mono-xs">Measured: <strong>${measured}</strong> vs Limit: <strong>${limit}</strong></div>
+              ${c.formula_summary ? `<div class="audit-clause-formula">${escapeHtml(c.formula_summary)}</div>` : ""}
+            </div>
+          `;
+        })
+        .join("");
+    }
+  }
+
+  // Hydrate #phasing-strip
+  const phasing = run?.summary?.phasing || run?.phasing;
+  if (el.phasingStrip) {
+    if (phasing && typeof phasing === "object") {
+      if (el.poBuildTime) {
+        const days = phasing.total_build_days ?? phasing.build_time_days;
+        el.poBuildTime.textContent = days != null ? `${days} days` : "—";
+      }
+      if (el.poShopDowntime) {
+        const down = phasing.shop_downtime_days ?? phasing.downtime_days;
+        el.poShopDowntime.textContent = down != null ? `${down} days` : "—";
+      }
+      if (el.poDisruptionLoss) {
+        const lossUsd = phasing.disruption_loss_usd ?? phasing.business_interruption_usd;
+        el.poDisruptionLoss.textContent = lossUsd != null ? formatMoney(lossUsd) : "—";
+      }
+    } else {
+      if (el.poBuildTime) el.poBuildTime.textContent = "—";
+      if (el.poShopDowntime) el.poShopDowntime.textContent = "—";
+      if (el.poDisruptionLoss) el.poDisruptionLoss.textContent = "—";
+    }
   }
 }
 
@@ -1810,6 +1984,9 @@ async function runQuickCompare(overrideSource = null) {
   }
   const constraints = gatherConstraints();
   const siteClass = el.selectSiteClass ? el.selectSiteClass.value : "D";
+  const cityId = el.selectCity ? el.selectCity.value : "";
+  const riskCategory = el.selectRiskCategory ? el.selectRiskCategory.value : "II";
+  const masonryInfill = el.chkMasonryInfill ? Boolean(el.chkMasonryInfill.checked) : false;
   const aftershock = el.chkAftershock ? Boolean(el.chkAftershock.checked) : false;
 
   setButtonsBusy(true, "Running multi-tech OpenSeesPy showcase...");
@@ -1826,6 +2003,9 @@ async function runQuickCompare(overrideSource = null) {
         source_id_or_path: srcId,
         ground_motion_id: el.selectGm.value,
         site_class: siteClass,
+        city_id: cityId || null,
+        risk_category: riskCategory,
+        masonry_infill: masonryInfill,
         aftershock: aftershock,
         ...constraints,
       }),
@@ -1891,6 +2071,9 @@ function launchAutonomousAgent() {
 
   const constraints = gatherConstraints();
   const siteClass = el.selectSiteClass ? el.selectSiteClass.value : "D";
+  const cityId = el.selectCity ? el.selectCity.value : "";
+  const riskCategory = el.selectRiskCategory ? el.selectRiskCategory.value : "II";
+  const masonryInfill = el.chkMasonryInfill ? Boolean(el.chkMasonryInfill.checked) : false;
   const aftershock = el.chkAftershock ? Boolean(el.chkAftershock.checked) : false;
 
   el.traceLog.innerHTML = "";
@@ -1905,10 +2088,13 @@ function launchAutonomousAgent() {
     source_id_or_path: sourceIdOrPath,
     ground_motion_id: el.selectGm.value,
     site_class: siteClass,
+    risk_category: riskCategory,
+    masonry_infill: String(masonryInfill),
     aftershock: String(aftershock),
     forbid_story1_braces: String(constraints.forbid_story1_braces),
     target_drift_pct: String(constraints.target_drift_pct),
   });
+  if (cityId) params.set("city_id", cityId);
   if (constraints.max_budget_usd) params.set("max_budget_usd", String(constraints.max_budget_usd));
   if (constraints.max_base_shear_ratio) params.set("max_base_shear_ratio", String(constraints.max_base_shear_ratio));
 
@@ -2468,7 +2654,11 @@ el.btnViewModal?.addEventListener("click", () => {
   el.btnPlay.textContent = "Play";
   el.btnViewSingle?.classList.remove("active");
   el.btnViewSplit?.classList.remove("active");
+  el.btnView4d?.classList.remove("active");
   el.btnViewModal.classList.add("active");
+  stop4DPlayback();
+  el.phasingBar?.classList.add("hidden");
+  restoreSlotFrom4D(primarySlot);
   el.splitOverlay?.classList.add("hidden");
   el.modalSelectorStrip?.classList.remove("hidden");
   el.feaStressLegend?.classList.add("hidden");
@@ -2477,14 +2667,22 @@ el.btnViewModal?.addEventListener("click", () => {
 });
 
 el.btnViewSingle?.addEventListener("click", () => {
+  stop4DPlayback();
   el.btnViewModal?.classList.remove("active");
+  el.btnView4d?.classList.remove("active");
   el.modalSelectorStrip?.classList.add("hidden");
+  el.phasingBar?.classList.add("hidden");
+  restoreSlotFrom4D(primarySlot);
   el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
 });
 
 el.btnViewSplit?.addEventListener("click", () => {
+  stop4DPlayback();
   el.btnViewModal?.classList.remove("active");
+  el.btnView4d?.classList.remove("active");
   el.modalSelectorStrip?.classList.add("hidden");
+  el.phasingBar?.classList.add("hidden");
+  restoreSlotFrom4D(primarySlot);
   el.feaStressLegend?.classList.toggle("hidden", !state.stressHeatmap);
 });
 
@@ -3620,6 +3818,37 @@ if (el.btnCloseVv && el.vvModal) {
   });
 }
 
+async function updateBcpHazardReadout(autoSelectSite = false) {
+  if (!el.bcpHazardReadout) return;
+  const cityId = el.selectCity ? el.selectCity.value : "";
+  if (!cityId) {
+    el.bcpHazardReadout.classList.add("hidden");
+    el.bcpHazardReadout.textContent = "";
+    return;
+  }
+  let siteClass = el.selectSiteClass ? el.selectSiteClass.value || "D" : "D";
+  const riskCat = el.selectRiskCategory ? el.selectRiskCategory.value || "II" : "II";
+  try {
+    let resp = await fetch(`/api/bcp-hazard?city_id=${encodeURIComponent(cityId)}&site_class=${encodeURIComponent(siteClass)}&risk_category=${encodeURIComponent(riskCat)}`);
+    if (!resp.ok) return;
+    let h = await resp.json();
+    if (autoSelectSite && h.recommended_site_class && el.selectSiteClass && el.selectSiteClass.value !== h.recommended_site_class) {
+      el.selectSiteClass.value = h.recommended_site_class;
+      siteClass = h.recommended_site_class;
+      resp = await fetch(`/api/bcp-hazard?city_id=${encodeURIComponent(cityId)}&site_class=${encodeURIComponent(siteClass)}&risk_category=${encodeURIComponent(riskCat)}`);
+      if (resp.ok) h = await resp.json();
+    }
+    el.bcpHazardReadout.textContent = `SDC ${h.sdc} · SDS=${Number(h.sds_g).toFixed(2)}g · SD1=${Number(h.sd1_g).toFixed(2)}g · Limit ${Number(h.drift_limit_pct).toFixed(1)}%`;
+    el.bcpHazardReadout.classList.remove("hidden");
+  } catch (err) {
+    console.warn("BCP hazard fetch failed:", err);
+  }
+}
+
+el.selectCity?.addEventListener("change", () => updateBcpHazardReadout(true));
+el.selectRiskCategory?.addEventListener("change", () => updateBcpHazardReadout(false));
+el.selectSiteClass?.addEventListener("change", () => updateBcpHazardReadout(false));
+
 async function init() {
   updateSliderFill(el.scrubber);
   updateSliderFill(el.scaleSlider);
@@ -3644,6 +3873,20 @@ async function init() {
         .map(([k, v]) => `<option value="${k}" ${k === "D" ? "selected" : ""}>Site Class ${k}: ${v.description} (Vs: ${v.vs_range_ms})</option>`)
         .join("");
     }
+    if (el.selectCity && Array.isArray(state.catalog.pakistan_cities)) {
+      el.selectCity.innerHTML = `<option value="">Custom Record Only</option>` +
+        state.catalog.pakistan_cities
+          .map((c) => `<option value="${c.id}">${c.name}</option>`)
+          .join("");
+    }
+    if (el.selectRiskCategory && state.catalog.risk_categories) {
+      const rcEntries = Array.isArray(state.catalog.risk_categories)
+        ? state.catalog.risk_categories.map((r) => [r.id || r, r.label || r.name || r])
+        : Object.entries(state.catalog.risk_categories).map(([k, v]) => [k, typeof v === "string" ? v : v.description || v.label || k]);
+      el.selectRiskCategory.innerHTML = rcEntries
+        .map(([k, label]) => `<option value="${k}" ${k === "II" ? "selected" : ""}>Risk Cat ${k}${label && label !== k ? `: ${label}` : ""}</option>`)
+        .join("");
+    }
     el.selectArchetype.dispatchEvent(new Event("change"));
     el.selectGm.dispatchEvent(new Event("change"));
   }
@@ -3656,5 +3899,294 @@ async function init() {
 
   requestAnimationFrame(animate);
 }
+
+// =========================================================================
+// Step 13B: 4D Construction Phasing & Clause-Level Code Audit
+// =========================================================================
+const phasing4dState = {
+  phaseIdx: 0,
+  playing: false,
+  timer: null,
+};
+
+function stop4DPlayback() {
+  phasing4dState.playing = false;
+  if (phasing4dState.timer) {
+    clearInterval(phasing4dState.timer);
+    phasing4dState.timer = null;
+  }
+  if (el.btn4dPlay) el.btn4dPlay.textContent = "Play Sequence";
+}
+
+function clear4DTempGroups(slot) {
+  if (!slot?.group) return;
+  if (slot.shoringGroup) {
+    slot.group.remove(slot.shoringGroup);
+    slot.shoringGroup = null;
+  }
+  if (slot.pedestalGroup) {
+    slot.group.remove(slot.pedestalGroup);
+    slot.pedestalGroup = null;
+  }
+}
+
+function restoreSlotFrom4D(slot) {
+  if (!slot) return;
+  clear4DTempGroups(slot);
+  (slot.memberVisuals || []).forEach((mv) => {
+    const target = mv.group || mv.mesh;
+    if (target) target.visible = true;
+    if (mv.mesh && mv.mesh.material && mv._origColorHex != null) {
+      mv.mesh.material.color.setHex(mv._origColorHex);
+      if (mv.mesh.material.emissive) {
+        mv.mesh.material.emissive.setHex(mv._origEmissiveHex ?? 0x000000);
+        mv.mesh.material.emissiveIntensity = mv._origEmissiveInt ?? 0;
+      }
+      delete mv._origColorHex;
+    }
+  });
+}
+
+function buildShoringPropsForSlot(slot) {
+  if (!slot?.group || !slot.runData?.geometry) return;
+  if (slot.shoringGroup) return;
+
+  const geom = slot.runData.geometry;
+  const nodes = geom.nodes || [];
+  const center = slot.center || { x: 0, y: 0, z: 0 };
+  const story1Nodes = nodes.filter((n) => Number(n.story) === 1 && Number(n.z) > 0.1);
+  if (story1Nodes.length === 0) return;
+
+  const grp = new THREE.Group();
+  const matProp = new THREE.MeshStandardMaterial({
+    color: 0xd97706, // Industrial Amber
+    emissive: 0x92400e,
+    emissiveIntensity: 0.22,
+    roughness: 0.35,
+    metalness: 0.65,
+  });
+  const matPlate = new THREE.MeshStandardMaterial({
+    color: 0xb45309,
+    roughness: 0.45,
+    metalness: 0.75,
+  });
+
+  const propGeo = new THREE.CylinderGeometry(0.055, 0.055, 1, 10);
+  const plateGeo = new THREE.BoxGeometry(0.28, 0.05, 0.28);
+  const jackGeo = new THREE.BoxGeometry(0.24, 0.08, 0.24);
+
+  story1Nodes.forEach((n) => {
+    const topVec = toThreeVec(n, center);
+    const h = Math.max(0.5, topVec.y);
+    // Offset slightly inward/outward from column centerline so props flank Story 1 bays clearly
+    const offsets = [
+      [0.42, 0],
+      [-0.42, 0],
+    ];
+    offsets.forEach(([ox, oz]) => {
+      const x = topVec.x + ox;
+      const z = topVec.z + oz;
+
+      const post = new THREE.Mesh(propGeo, matProp);
+      post.scale.set(1, h, 1);
+      post.position.set(x, h / 2, z);
+      post.castShadow = true;
+      grp.add(post);
+
+      const basePlate = new THREE.Mesh(plateGeo, matPlate);
+      basePlate.position.set(x, 0.025, z);
+      grp.add(basePlate);
+
+      const topJack = new THREE.Mesh(jackGeo, matPlate);
+      topJack.position.set(x, h - 0.04, z);
+      grp.add(topJack);
+    });
+  });
+
+  slot.shoringGroup = grp;
+  slot.group.add(grp);
+}
+
+function buildFoundationPedestalsForSlot(slot) {
+  if (!slot?.group || !slot.runData?.geometry) return;
+  if (slot.pedestalGroup) return;
+
+  const nodes = slot.runData.geometry.nodes || [];
+  const center = slot.center || { x: 0, y: 0, z: 0 };
+  const baseNodes = nodes.filter((n) => Number(n.story) === 0 || Number(n.z) <= 0.05);
+  if (baseNodes.length === 0) return;
+
+  const grp = new THREE.Group();
+  const matPedestal = new THREE.MeshStandardMaterial({
+    color: 0x2563eb, // Cobalt construction highlight
+    emissive: 0x1d4ed8,
+    emissiveIntensity: 0.2,
+    roughness: 0.55,
+    metalness: 0.2,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const pedGeo = new THREE.BoxGeometry(0.68, 0.22, 0.68);
+
+  baseNodes.forEach((n) => {
+    const p = toThreeVec(n, center);
+    const ped = new THREE.Mesh(pedGeo, matPedestal);
+    ped.position.set(p.x, 0.11, p.z);
+    ped.receiveShadow = true;
+    grp.add(ped);
+  });
+
+  slot.pedestalGroup = grp;
+  slot.group.add(grp);
+}
+
+function apply4DPhaseToSlot(slot, phaseIdx) {
+  if (!slot || !slot.runData) return;
+  const idx = Math.max(0, Math.min(3, Number(phaseIdx) || 0));
+  phasing4dState.phaseIdx = idx;
+
+  const run = slot.runData;
+  const phasing = run?.summary?.phasing || run?.phasing || {};
+  const phases = Array.isArray(phasing.phases) ? phasing.phases : [];
+  const phase = phases[idx] || {};
+  const requiresConstruction = phasing.requires_construction !== false && !run?.summary?.is_baseline;
+
+  // Update phase buttons
+  [el.btn4dP1, el.btn4dP2, el.btn4dP3, el.btn4dP4].forEach((btn, i) => {
+    btn?.classList.toggle("active", i === idx);
+  });
+
+  if (el.phasingSignoffBadge) {
+    el.phasingSignoffBadge.classList.toggle("hidden", !(idx === 3 && requiresConstruction));
+  }
+
+  if (!requiresConstruction) {
+    clear4DTempGroups(slot);
+    restoreSlotFrom4D(slot);
+    if (el.phasingCaption) {
+      el.phasingCaption.textContent = "Baseline unretrofitted structure — no construction phasing required.";
+    }
+    return;
+  }
+
+  const defaultCaptions = [
+    "Phase 1 (Shoring): Temporary Industrial Amber steel shoring props installed around Story 1 bays.",
+    "Phase 2 (Concrete): RC column jackets & foundation pedestals cast with cobalt curing highlight.",
+    "Phase 3 (Hardware): Steel braces, viscous dampers, and lead-rubber bearings installed.",
+    "Phase 4 (Sign-Off): Temporary shoring removed — completed retrofitted frame ready for PEC/PE sign-off.",
+  ];
+  if (el.phasingCaption) {
+    el.phasingCaption.textContent = phase.caption || phase.description || defaultCaptions[idx];
+  }
+
+  clear4DTempGroups(slot);
+
+  // Shoring props in P1 (if show_shoring !== false) and P2 (if show_shoring is true)
+  const showShoring = idx === 0 ? phase.show_shoring !== false : idx === 1 ? Boolean(phase.show_shoring) : false;
+  if (showShoring) {
+    buildShoringPropsForSlot(slot);
+  }
+  if (idx === 1) {
+    buildFoundationPedestalsForSlot(slot);
+  }
+
+  (slot.memberVisuals || []).forEach((mv) => {
+    const m = mv.meta || {};
+    const target = mv.group || mv.mesh;
+    if (!target) return;
+
+    const isBrace = m.kind === "brace";
+    const isDamper = m.kind === "damper" || mv.isDamper;
+    const isIsolator = m.kind === "isolator" || mv.isIsolator;
+    const isJacketed = Boolean(m.jacketed);
+
+    if (idx === 0) {
+      // P1 Shoring: hide all retrofit braces/dampers/jackets/isolators
+      target.visible = !(isBrace || isDamper || isIsolator || isJacketed);
+    } else if (idx === 1) {
+      // P2 Concrete: reveal RC Column Jackets (cobalt construction highlight); keep braces/dampers/isolators hidden
+      target.visible = !(isBrace || isDamper || isIsolator);
+      if (isJacketed && mv.mesh?.material) {
+        if (mv._origColorHex == null) {
+          mv._origColorHex = mv.mesh.material.color.getHex();
+          mv._origEmissiveHex = mv.mesh.material.emissive ? mv.mesh.material.emissive.getHex() : 0x000000;
+          mv._origEmissiveInt = mv.mesh.material.emissiveIntensity ?? 0;
+        }
+        mv.mesh.material.color.setHex(0x2563eb);
+        if (mv.mesh.material.emissive) {
+          mv.mesh.material.emissive.setHex(0x1d4ed8);
+          mv.mesh.material.emissiveIntensity = 0.25;
+        }
+      }
+    } else if (idx === 2 || idx === 3) {
+      // P3 Hardware & P4 Sign-Off: reveal all members and restore original materials
+      target.visible = true;
+      if (mv.mesh?.material && mv._origColorHex != null) {
+        mv.mesh.material.color.setHex(mv._origColorHex);
+        if (mv.mesh.material.emissive) {
+          mv.mesh.material.emissive.setHex(mv._origEmissiveHex ?? 0x000000);
+          mv.mesh.material.emissiveIntensity = mv._origEmissiveInt ?? 0;
+        }
+        delete mv._origColorHex;
+      }
+    }
+  });
+}
+
+el.btnView4d?.addEventListener("click", () => {
+  state.viewMode = "4d";
+  state.playing = false;
+  if (el.btnPlay) el.btnPlay.textContent = "Play";
+  state.playheadSec = 0;
+
+  el.btnViewSingle?.classList.remove("active");
+  el.btnViewSplit?.classList.remove("active");
+  el.btnViewModal?.classList.remove("active");
+  el.btnView4d.classList.add("active");
+
+  el.splitOverlay?.classList.add("hidden");
+  el.modalSelectorStrip?.classList.add("hidden");
+  el.feaStressLegend?.classList.add("hidden");
+  el.phasingBar?.classList.remove("hidden");
+
+  updateSplitOverlayGeometry();
+  frameBuildingCamera(false);
+  if (primarySlot.runData) {
+    applyInterpolatedFrameToSlot(primarySlot, 0);
+    apply4DPhaseToSlot(primarySlot, 0);
+  }
+});
+
+[el.btn4dP1, el.btn4dP2, el.btn4dP3, el.btn4dP4].forEach((btn, idx) => {
+  btn?.addEventListener("click", () => {
+    stop4DPlayback();
+    apply4DPhaseToSlot(primarySlot, idx);
+  });
+});
+
+el.btn4dPlay?.addEventListener("click", () => {
+  if (phasing4dState.playing) {
+    stop4DPlayback();
+    return;
+  }
+  phasing4dState.playing = true;
+  el.btn4dPlay.textContent = "Pause Sequence";
+  let cur = phasing4dState.phaseIdx;
+  if (cur >= 3) cur = 0;
+  apply4DPhaseToSlot(primarySlot, cur);
+  phasing4dState.timer = setInterval(() => {
+    cur = (phasing4dState.phaseIdx + 1) % 4;
+    apply4DPhaseToSlot(primarySlot, cur);
+    if (cur === 3) {
+      stop4DPlayback();
+    }
+  }, 2200);
+});
+
+el.btnToggleClauses?.addEventListener("click", () => {
+  if (!el.auditClausesList) return;
+  const isHidden = el.auditClausesList.classList.toggle("hidden");
+  el.btnToggleClauses.setAttribute("aria-expanded", String(!isHidden));
+});
 
 init();

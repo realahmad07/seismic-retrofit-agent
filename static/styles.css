@@ -1596,3 +1596,138 @@ html, body {
 .vv-table tbody tr:last-child td {
   border-bottom: none;
 }
+
+/* --- 4D Construction Phasing Bar --- */
+.phasing-bar {
+  position: fixed;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  min-width: 460px;
+  max-width: min(640px, calc(100vw - 680px));
+}
+
+.phasing-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.phasing-phase-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.phase-btn {
+  border: 1px solid var(--border-control);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font-family: "JetBrains Mono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 5px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.phase-btn:hover {
+  background: #F1F4F8;
+  color: var(--ink);
+}
+
+.phase-btn.active {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #FFFFFF;
+}
+
+#btn-4d-play.active {
+  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: #FFFFFF;
+}
+
+.phasing-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--border-control);
+  padding-top: 6px;
+}
+
+.phasing-caption {
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+/* --- Field Schedule & Downtime Strip --- */
+.phasing-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.phasing-strip-cell {
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.phasing-strip-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-secondary);
+}
+
+.phasing-strip-val {
+  font-family: "JetBrains Mono", "Consolas", monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+/* --- Audit Clauses Toggle & List --- */
+.audit-clauses-actions {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.audit-clauses-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--border-control);
+  padding-top: 8px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.audit-clause-item {
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}

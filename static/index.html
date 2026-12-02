@@ -36,6 +36,7 @@
       <button id="btn-view-single" class="seg-btn active" type="button">Single View</button>
       <button id="btn-view-split" class="seg-btn" type="button">Split Compare</button>
       <button id="btn-view-modal" class="seg-btn" type="button">Modal Shapes</button>
+      <button id="btn-view-4d" class="seg-btn" type="button">4D Build</button>
     </div>
     <button id="btn-stress-heatmap" class="heatmap-toggle active" type="button" title="Toggle live 3D member stress heatmap">Stress Heatmap</button>
     <button id="btn-bay-editor" class="heatmap-toggle" type="button" title="Toggle 3D Bay Click-to-Edit Sandbox">Bay Editor</button>
@@ -75,6 +76,23 @@
     <button id="btn-mode-1" class="mode-btn active" type="button" data-mode="0">Mode 1 · —</button>
     <button id="btn-mode-2" class="mode-btn" type="button" data-mode="1">Mode 2 · —</button>
     <button id="btn-mode-3" class="mode-btn" type="button" data-mode="2">Mode 3 · —</button>
+  </div>
+
+  <!-- Floating 4D Construction Phasing Bar (shown in 4D Build mode) -->
+  <div id="phasing-bar" class="phasing-bar hud-panel hidden">
+    <div class="phasing-controls">
+      <div class="phasing-phase-group" role="tablist" aria-label="4D Construction Phases">
+        <button id="btn-4d-p1" class="phase-btn active" type="button" data-phase="1">P1 Shoring</button>
+        <button id="btn-4d-p2" class="phase-btn" type="button" data-phase="2">P2 Concrete</button>
+        <button id="btn-4d-p3" class="phase-btn" type="button" data-phase="3">P3 Hardware</button>
+        <button id="btn-4d-p4" class="phase-btn" type="button" data-phase="4">P4 Sign-Off</button>
+      </div>
+      <button id="btn-4d-play" class="btn btn-secondary btn-compact" type="button">Play 4D</button>
+    </div>
+    <div class="phasing-meta">
+      <span id="phasing-caption" class="phasing-caption mono-xs">Day 0–0 · Select a retrofit run to inspect 4D sequence.</span>
+      <span id="phasing-signoff-badge" class="micro-badge badge-emerald hidden">PEC/PE SIGN-OFF READY</span>
+    </div>
   </div>
 
   <!-- Floating FEA Stress Scale Legend (bottom-right of 3D viewport) -->
@@ -198,10 +216,31 @@
           <option value="E">Site Class E: Soft Clay Soil (Vs &lt; 180 m/s)</option>
         </select>
       </div>
+      <div class="scenario-field" style="margin-top:7px;">
+        <span class="section-label" style="font-size:9.5px; margin-bottom:3px;">CITY / SEISMIC ZONE (BCP-2021)</span>
+        <select id="select-city" class="hud-select">
+          <option value="" selected>Custom Record Only</option>
+        </select>
+      </div>
+      <div class="scenario-field" style="margin-top:7px;">
+        <span class="section-label" style="font-size:9.5px; margin-bottom:3px;">RISK CATEGORY (BCP-2021)</span>
+        <select id="select-risk-category" class="hud-select">
+          <option value="II" selected>Risk Category II (Standard Occupancy)</option>
+          <option value="III">Risk Category III (Substantial Hazard)</option>
+          <option value="IV">Risk Category IV (Essential Facility)</option>
+        </select>
+      </div>
+      <div id="bcp-hazard-readout" class="meta-box mono-xs hidden"></div>
       <div style="margin-top:8px;">
         <label class="checkbox-row">
           <input id="chk-aftershock" type="checkbox" />
           <span>Include Major Aftershock (Cumulative Damage)</span>
+        </label>
+      </div>
+      <div style="margin-top:6px;">
+        <label class="checkbox-row">
+          <input id="chk-masonry-infill" type="checkbox" />
+          <span>Upper-Story Brick Masonry Infill (FEMA 356)</span>
         </label>
       </div>
     </div>
@@ -463,6 +502,20 @@
         <div id="boq-table" class="boq-table">
           <div class="empty-hint">Select a retrofit run to inspect itemized BOQ.</div>
         </div>
+        <div id="phasing-strip" class="phasing-strip">
+          <div class="phasing-strip-cell">
+            <span class="phasing-strip-label">BUILD TIME</span>
+            <span id="po-build-time" class="phasing-strip-val">--</span>
+          </div>
+          <div class="phasing-strip-cell">
+            <span class="phasing-strip-label">SHOP DOWNTIME</span>
+            <span id="po-shop-downtime" class="phasing-strip-val">--</span>
+          </div>
+          <div class="phasing-strip-cell">
+            <span class="phasing-strip-label">EST. DISRUPTION</span>
+            <span id="po-disruption-loss" class="phasing-strip-val">--</span>
+          </div>
+        </div>
       </div>
       <div class="rail-section">
         <div id="code-audit-card" class="audit-card">
@@ -496,6 +549,10 @@
             </div>
           </div>
           <div id="audit-notice" class="audit-notice mono-xs muted">Run a retrofit candidate to compute code compliance checks.</div>
+          <div class="audit-clauses-actions">
+            <button id="btn-toggle-clauses" class="btn btn-secondary btn-compact" type="button">Inspect Clauses (0)</button>
+          </div>
+          <div id="audit-clauses-list" class="audit-clauses-list hidden"></div>
         </div>
       </div>
     </div>
