@@ -27,6 +27,7 @@ SLATE_MUTED = colors.HexColor("#4B5563")
 BORDER_GREY = colors.HexColor("#D4D8E0")
 SURFACE_LIGHT = colors.HexColor("#F8F9FB")
 COBALT = colors.HexColor("#1D4ED8")
+EMERALD = colors.HexColor("#047857")
 EMERALD_TEXT = colors.HexColor("#047857")
 EMERALD_BG = colors.HexColor("#DCFCE7")
 VERMILION_TEXT = colors.HexColor("#DC2626")
@@ -213,12 +214,19 @@ def _build_response_spectrum_plot(
     x_max = max(2.5, max(p for p, _ in pts))
     y_max = max(0.4, max(s for _, s in pts) * 1.15)
 
+    bcp_raw = spec.get("bcp_design_sa_g")
+    bcp_pts: list[tuple[float, float]] = []
+    if isinstance(bcp_raw, list) and len(bcp_raw) == len(periods):
+        bcp_pts = [(p, float(s)) for p, s in zip(periods, bcp_raw) if 0.0 <= p <= 3.0]
+        if len(bcp_pts) >= 2:
+            y_max = max(y_max, max(s for _, s in bcp_pts) * 1.15)
+
     lp = LinePlot()
     lp.x = 48
     lp.y = 24
     lp.width = width - 68
     lp.height = height - 48
-    lp.data = [pts]
+    lp.data = [pts, bcp_pts] if len(bcp_pts) >= 2 else [pts]
     lp.xValueAxis.valueMin = 0.0
     lp.xValueAxis.valueMax = round(x_max, 2)
     lp.xValueAxis.labels.fontSize = 7.5
@@ -230,6 +238,20 @@ def _build_response_spectrum_plot(
 
     lp.lines[0].strokeColor = COBALT
     lp.lines[0].strokeWidth = 1.5
+    if len(bcp_pts) >= 2:
+        lp.lines[1].strokeColor = EMERALD
+        lp.lines[1].strokeWidth = 1.4
+        lp.lines[1].strokeDashArray = [4, 3]
+        d.add(
+            String(
+                width - 145,
+                height - 15,
+                "--- BCP-2021 Design Spectrum",
+                fontName="Helvetica-Bold",
+                fontSize=7.0,
+                fillColor=EMERALD,
+            )
+        )
     d.add(lp)
 
     # Dashed vertical markers for Baseline T1 and Retrofit T1
@@ -966,6 +988,154 @@ def _build_code_audit_table(code_audit: dict[str, Any]) -> Table:
     return tbl
 
 
+def _build_clause_verification_matrix(
+    clauses: list[dict[str, Any]], body_sm: ParagraphStyle
+) -> Table:
+    """Build Swiss-grid Clause-by-Clause BCP-2021 / ACI 318 Verification Matrix."""
+    cell_style = ParagraphStyle(
+        "SGClauseCell",
+        parent=body_sm,
+        fontSize=7.5,
+        leading=9.5,
+        textColor=SLATE_INK,
+    )
+    rows: list[list[Any]] = [
+        ["Code Ref", "Provision", "Measured", "Limit", "Status"]
+    ]
+    status_styles: list[tuple[str, Any, Any]] = []
+    for idx, cl in enumerate(clauses, start=1):
+        status = str(cl.get("status", "PASS")).upper()
+        rows.append(
+            [
+                Paragraph(str(cl.get("code_ref", "—")), cell_style),
+                Paragraph(str(cl.get("title", "—")), cell_style),
+                Paragraph(str(cl.get("measured_value", "—")), cell_style),
+                Paragraph(str(cl.get("limit_value", "—")), cell_style),
+                status,
+            ]
+        )
+        if status == "PASS":
+            status_styles.append(("TEXTCOLOR", (4, idx), (4, idx), EMERALD_TEXT))
+            status_styles.append(("BACKGROUND", (4, idx), (4, idx), EMERALD_BG))
+        elif status == "WARN":
+            status_styles.append(("TEXTCOLOR", (4, idx), (4, idx), AMBER))
+            status_styles.append(
+                ("BACKGROUND", (4, idx), (4, idx), colors.HexColor("#FEF3C7"))
+            )
+        else:
+            status_styles.append(("TEXTCOLOR", (4, idx), (4, idx), VERMILION_TEXT))
+            status_styles.append(("BACKGROUND", (4, idx), (4, idx), VERMILION_BG))
+
+    tbl = Table(rows, colWidths=[88, 175, 100, 100, 52])
+    style_cmds: list[Any] = [
+        ("BACKGROUND", (0, 0), (-1, 0), SLATE_DARK),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+        ("FONTNAME", (4, 1), (4, -1), "Helvetica-Bold"),
+        ("FONTSIZE", (4, 1), (4, -1), 7.5),
+        ("ALIGN", (4, 0), (4, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+    ]
+    style_cmds.extend(status_styles)
+    tbl.setStyle(TableStyle(style_cmds))
+    return tbl
+
+
+def _build_phasing_schedule_section(
+    phasing_schedule: dict[str, Any], body_sm: ParagraphStyle
+) -> list[Any]:
+    """Build Swiss-grid 4-Phase Construction & Tenant Downtime Schedule."""
+    cell_style = ParagraphStyle(
+        "SGPhaseCell",
+        parent=body_sm,
+        fontSize=7.5,
+        leading=9.5,
+        textColor=SLATE_INK,
+    )
+    total_weeks = phasing_schedule.get("total_duration_weeks", 0.0)
+    downtime_days = phasing_schedule.get("ground_floor_downtime_days", 0)
+    disruption_tier = str(phasing_schedule.get("disruption_tier", "NONE"))
+
+    strip = Table(
+        [
+            [
+                f"Total Duration: {total_weeks:.1f} Weeks",
+                f"Ground-Floor Shop Downtime: {downtime_days} Days",
+                f"Disruption Tier: {disruption_tier}",
+            ]
+        ],
+        colWidths=[170, 195, 150],
+    )
+    strip.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, -1), SURFACE_LIGHT),
+                ("TEXTCOLOR", (0, 0), (-1, -1), SLATE_INK),
+                ("FONTNAME", (0, 0), (-1, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("BOX", (0, 0), (-1, -1), 0.6, BORDER_GREY),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, BORDER_GREY),
+                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+
+    rows: list[list[Any]] = [
+        ["Phase", "Window", "Duration", "Tenant Impact", "Key Field Tasks"]
+    ]
+    for ph in phasing_schedule.get("phases") or []:
+        start_d = ph.get("start_day", 0)
+        end_d = ph.get("end_day", 0)
+        dur_d = ph.get("duration_days", 0)
+        tasks_list = ph.get("tasks") or []
+        tasks_str = "; ".join(str(t) for t in tasks_list[:3])
+        rows.append(
+            [
+                Paragraph(str(ph.get("name", "—")), cell_style),
+                f"Day {start_d}–{end_d}",
+                f"{dur_d} d",
+                Paragraph(str(ph.get("tenant_impact", "—")), cell_style),
+                Paragraph(tasks_str or "—", cell_style),
+            ]
+        )
+
+    tbl = Table(rows, colWidths=[125, 62, 46, 112, 170])
+    tbl.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, 0), (-1, 0), SLATE_DARK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, 0), 7.5),
+                ("FONTSIZE", (1, 1), (2, -1), 7.5),
+                ("ALIGN", (1, 0), (2, -1), "CENTER"),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                (
+                    "ROWBACKGROUNDS",
+                    (0, 1),
+                    (-1, -1),
+                    [colors.white, colors.HexColor("#F8FAFC")],
+                ),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ]
+        )
+    )
+    return [strip, Spacer(1, 5), tbl]
+
+
 def generate_engineering_dossier_pdf(
     session_runs: list[dict[str, Any]],
     winning_run: dict[str, Any],
@@ -1182,6 +1352,33 @@ def generate_engineering_dossier_pdf(
             ),
         ],
     ]
+
+    # BCP-2021 Site-Specific Hazard & Brick Masonry Infill rows
+    bcp_hazard = winning_run.get("bcp_hazard") or win_sum.get("bcp_hazard")
+    if isinstance(bcp_hazard, dict):
+        city_label = str(bcp_hazard.get("city_name") or bcp_hazard.get("city_id") or "—")
+        risk_cat = str(bcp_hazard.get("risk_category") or win_sum.get("risk_category") or "II")
+        sdc = str(bcp_hazard.get("sdc") or "—")
+        ss_val = float(bcp_hazard.get("ss_g") or 0.0)
+        s1_val = float(bcp_hazard.get("s1_g") or 0.0)
+        sds_val = float(bcp_hazard.get("sds_g") or 0.0)
+        sd1_val = float(bcp_hazard.get("sd1_g") or 0.0)
+        infill_total = int(win_sum.get("infill_panel_count") or 0)
+        infill_crushed = int(win_sum.get("crushed_infill_panels") or 0)
+        base_infill_total = int(base_sum.get("infill_panel_count") or 0)
+        base_infill_crushed = int(base_sum.get("crushed_infill_panels") or 0)
+        comp_rows.extend([
+            ["City", city_label, city_label, "BCP-2021 Zone"],
+            ["Risk Category", risk_cat, risk_cat, f"SDC {sdc}"],
+            ["Ss / S1", f"{ss_val:.2f}g / {s1_val:.2f}g", f"{ss_val:.2f}g / {s1_val:.2f}g", "MCE_R Spectral"],
+            ["SDS / SD1", f"{sds_val:.2f}g / {sd1_val:.2f}g", f"{sds_val:.2f}g / {sd1_val:.2f}g", "Design Spectral"],
+            [
+                "Brick Masonry Infill Panels (Crushed / Total)",
+                f"{base_infill_crushed} / {base_infill_total}" if base_infill_total > 0 else "Disabled",
+                f"{infill_crushed} / {infill_total}" if infill_total > 0 else "Disabled",
+                "FEMA 356 Strut",
+            ],
+        ])
 
     # Residual Plastic Drift (%) row when aftershock enabled or residual drift > 0
     show_residual = (
@@ -1477,6 +1674,30 @@ def generate_engineering_dossier_pdf(
         story.append(Spacer(1, 8))
         story.append(Paragraph("CODE AUDIT &amp; STRUCTURAL CHECKS", section_hdr))
         story.append(_build_code_audit_table(code_audit))
+
+    clauses = code_audit.get("clauses") or [] if code_audit else []
+    if clauses:
+        story.append(Spacer(1, 8))
+        story.append(
+            Paragraph(
+                "CLAUSE-BY-CLAUSE BCP-2021 / ACI 318 VERIFICATION MATRIX",
+                section_hdr,
+            )
+        )
+        story.append(_build_clause_verification_matrix(clauses, body_sm))
+
+    phasing_schedule = (
+        win_sum.get("phasing_schedule") or winning_run.get("phasing_schedule") or {}
+    )
+    if phasing_schedule and phasing_schedule.get("phases"):
+        story.append(Spacer(1, 8))
+        story.append(
+            Paragraph(
+                "4-PHASE CONSTRUCTION &amp; TENANT DOWNTIME SCHEDULE",
+                section_hdr,
+            )
+        )
+        story.extend(_build_phasing_schedule_section(phasing_schedule, body_sm))
 
     audit_hash_str = code_audit.get("audit_hash", "N/A") if code_audit else "N/A"
     footer_stamp = Paragraph(

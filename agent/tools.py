@@ -223,6 +223,9 @@ def inspect_structure(
     constraints_json: str = "",
     site_class: str = "D",
     aftershock: bool = False,
+    city_id: str | None = None,
+    risk_category: str = "II",
+    masonry_infill: bool = False,
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Load a building from an archetype ID or OpenBIM .ifc file and set active ground motion & constraints.
@@ -283,6 +286,9 @@ def inspect_structure(
             return {"error": f"Invalid constraints_json: {exc}"}
 
     tool_context.state["building_spec"] = building.model_dump()
+    tool_context.state["city_id"] = city_id.strip() if isinstance(city_id, str) and city_id.strip() else None
+    tool_context.state["risk_category"] = (risk_category or "II").strip().upper()
+    tool_context.state["masonry_infill"] = bool(masonry_infill)
     tool_context.state["ground_motion_id"] = gm.id
     tool_context.state["source_ifc_path"] = source_ifc_path
     tool_context.state["constraints"] = constraints.model_dump()
@@ -345,6 +351,12 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
     gm = get_ground_motion(str(gm_id))
     site_class = str(tool_context.state.get("site_class", "D"))
     aftershock = bool(tool_context.state.get("aftershock", False))
+    city_id = tool_context.state.get("city_id")
+    risk_category = str(tool_context.state.get("risk_category", "II"))
+    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
+    city_id = tool_context.state.get("city_id")
+    risk_category = str(tool_context.state.get("risk_category", "II"))
+    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
     res = run_simulation(
         building,
         gm,
@@ -353,6 +365,9 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
         excitation_angle_deg=0.0,
         site_class=site_class,
         aftershock=aftershock,
+        city_id=city_id,
+        risk_category=risk_category,
+        masonry_infill=masonry_infill,
     )
 
     hinge_total, hinge_by_story = _summarize_hinges(res)
@@ -607,6 +622,12 @@ def test_multi_tech_retrofit(
     )
     site_class = str(tool_context.state.get("site_class", "D"))
     aftershock = bool(tool_context.state.get("aftershock", False))
+    city_id = tool_context.state.get("city_id")
+    risk_category = str(tool_context.state.get("risk_category", "II"))
+    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
+    city_id = tool_context.state.get("city_id")
+    risk_category = str(tool_context.state.get("risk_category", "II"))
+    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
     res = run_simulation(
         building,
         gm,
@@ -615,6 +636,9 @@ def test_multi_tech_retrofit(
         excitation_angle_deg=0.0,
         site_class=site_class,
         aftershock=aftershock,
+        city_id=city_id,
+        risk_category=risk_category,
+        masonry_infill=masonry_infill,
     )
 
     iteration = int(tool_context.state.get("iteration", 0)) + 1
@@ -744,6 +768,9 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
     baseline_shear = float(tool_context.state.get("baseline_peak_base_shear_kn") or 0.0)
     site_class = str(tool_context.state.get("site_class", "D"))
     aftershock = bool(tool_context.state.get("aftershock", False))
+    city_id = tool_context.state.get("city_id")
+    risk_category = str(tool_context.state.get("risk_category", "II"))
+    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
 
     stress_matrix = [
         ("muzaffarabad_2005_z4_0deg", "muzaffarabad_2005_z4", 0.0),
@@ -765,6 +792,9 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
             excitation_angle_deg=angle,
             site_class=site_class,
             aftershock=aftershock,
+            city_id=city_id,
+            risk_category=risk_category,
+            masonry_infill=masonry_infill,
         )
         ok_drift = res.converged and res.max_drift_pct <= constraints.target_drift_pct
         ok_torsion = res.max_torsion_ratio <= 1.25

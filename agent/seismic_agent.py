@@ -150,6 +150,9 @@ async def run_retrofit_session_stream(
     constraints: RetrofitConstraints | None = None,
     site_class: str = "D",
     aftershock: bool = False,
+    city_id: str | None = None,
+    risk_category: str = "II",
+    masonry_infill: bool = False,
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Run the 4-agent adversarial ADK pipeline and yield SSE-ready event dicts tagged by agent."""
     load_dotenv()
@@ -170,6 +173,9 @@ async def run_retrofit_session_stream(
             "constraints": resolved_constraints.model_dump(),
             "site_class": resolved_site_class,
             "aftershock": resolved_aftershock,
+            "city_id": city_id.strip() if isinstance(city_id, str) and city_id.strip() else None,
+            "risk_category": (risk_category or "II").strip().upper(),
+            "masonry_infill": bool(masonry_infill),
             "red_team_feedback": "",
             "latest_candidate_run_id": "",
         },

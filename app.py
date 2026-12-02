@@ -29,6 +29,11 @@ from engine.archetypes import (
     list_all_ground_motions,
     register_custom_ground_motion,
 )
+from engine.bcp_hazard import (
+    PAKISTAN_CITIES,
+    RISK_CATEGORIES,
+    compute_bcp2021_hazard,
+)
 from engine.dxf_exporter import export_retrofit_dxf
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_sample_ifc
@@ -100,6 +105,9 @@ class QuickSimulateRequest(BaseModel):
     max_base_shear_ratio: float | None = None
     site_class: SiteClass = "D"
     aftershock: bool = False
+    city_id: str | None = None
+    risk_category: str = "II"
+    masonry_infill: bool = False
 
 
 class CustomSimulateRequest(BaseModel):
@@ -110,6 +118,9 @@ class CustomSimulateRequest(BaseModel):
     label: str = "Manual 3D Edit"
     run_red_team: bool = False
     base_run_id: str | None = None
+    city_id: str | None = None
+    risk_category: str | None = None
+    masonry_infill: bool | None = None
 
 
 class CopilotRequest(BaseModel):
@@ -267,6 +278,13 @@ def _summarize_result(
         "embodied_carbon_kg_co2e": res.embodied_carbon_kg_co2e,
         "boq": res.boq,
         "code_audit": res.code_audit,
+        "phasing_schedule": getattr(res, "phasing_schedule", {}),
+        "city_id": getattr(res, "city_id", None),
+        "risk_category": getattr(res, "risk_category", "II"),
+        "bcp_hazard": getattr(res, "bcp_hazard", None),
+        "masonry_infill_enabled": getattr(res, "masonry_infill_enabled", False),
+        "infill_panel_count": getattr(res, "infill_panel_count", 0),
+        "crushed_infill_panels": getattr(res, "crushed_infill_panels", 0),
         "runtime_sec": res.runtime_sec,
     }
     if rationale:
@@ -415,6 +433,23 @@ def api_vv_benchmark() -> dict[str, Any]:
     return run_vv_benchmark()
 
 
+@app.get("/api/bcp-hazard")
+def api_bcp_hazard(
+    city_id: str = Query(...),
+    site_class: SiteClass = Query(default="D"),
+    risk_category: str = Query(default="II"),
+) -> dict[str, Any]:
+    """Return BCP-2021 / ASCE 7-16 site-specific seismic hazard and design spectrum for a Pakistani city."""
+    try:
+        return compute_bcp2021_hazard(
+            city_id=city_id,
+            site_class=site_class,
+            risk_category=risk_category,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/catalog")
 def api_catalog() -> dict[str, Any]:
     """Return available Pakistani building archetypes, ground motions, site classes, and sample IFC4 model."""
@@ -422,6 +457,9 @@ def api_catalog() -> dict[str, Any]:
         "archetypes": [spec.model_dump() for spec in ARCHETYPES.values()],
         "ground_motions": list_all_ground_motions(),
         "site_classes": SITE_CLASSES,
+        "pakistan_cities": PAKISTAN_CITIES,
+        "cities": PAKISTAN_CITIES,
+        "risk_categories": RISK_CATEGORIES,
         "sample_ifc": {
             "path": "samples/lahore_plaza_3f.ifc",
             "name": "Lahore Soft-Story Commercial Plaza (3F IFC4)",
@@ -597,6 +635,9 @@ async def api_agent_stream(
     max_base_shear_ratio: float | None = Query(default=None, gt=0.0),
     site_class: SiteClass = Query(default="D"),
     aftershock: bool = Query(default=False),
+    city_id: str | None = Query(default=None),
+    risk_category: str = Query(default="II"),
+    masonry_infill: bool = Query(default=False),
 ) -> StreamingResponse:
     """Stream live Google ADK 4-agent adversarial events over Server-Sent Events (SSE)."""
     constraints = RetrofitConstraints(
@@ -626,6 +667,9 @@ async def api_agent_stream(
             constraints=constraints,
             site_class=site_class,
             aftershock=aftershock,
+            city_id=city_id,
+            risk_category=risk_category,
+            masonry_infill=masonry_infill,
         )
         iterator = stream.__aiter__()
         try:
@@ -665,6 +709,15 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
     try:
         building = _load_building(req.source_type, req.source_id_or_path)
         gm = get_ground_motion(req.ground_motion_id.strip())
+        bcp_hazard = (
+            compute_bcp2021_hazard(
+                city_id=req.city_id,
+                site_class=req.site_class,
+                risk_category=req.risk_category,
+            )
+            if req.city_id
+            else None
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -684,10 +737,21 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         excitation_angle_deg=0.0,
         site_class=req.site_class,
         aftershock=req.aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category,
+        masonry_infill=req.masonry_infill,
     )
     base_summary = _summarize_result(
         base_res, iteration=0, label="Unretrofitted Baseline"
     )
+    if bcp_hazard is not None:
+        if not base_summary.get("bcp_hazard"):
+            base_summary["bcp_hazard"] = bcp_hazard
+        bcp_design_sa_g = (bcp_hazard.get("design_spectrum") or {}).get("sa_g")
+        if bcp_design_sa_g is not None:
+            base_summary["bcp_design_sa_g"] = bcp_design_sa_g
+            if isinstance(base_summary.get("response_spectrum"), dict):
+                base_summary["response_spectrum"]["bcp_design_sa_g"] = bcp_design_sa_g
     base_run_id = run_store.save_run(
         session_id=session_id,
         iteration=0,
@@ -729,6 +793,9 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         excitation_angle_deg=0.0,
         site_class=req.site_class,
         aftershock=req.aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category,
+        masonry_infill=req.masonry_infill,
     )
     c1_summary = _summarize_result(
         c1_res,
@@ -787,6 +854,9 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         excitation_angle_deg=0.0,
         site_class=req.site_class,
         aftershock=req.aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category,
+        masonry_infill=req.masonry_infill,
     )
     c2_label = "Iteration 2: Open-Ground Hybrid (S1 Jacket + Viscous Dampers)"
     c2_summary = _summarize_result(
@@ -824,6 +894,9 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
             excitation_angle_deg=0.0,
             site_class=req.site_class,
             aftershock=req.aftershock,
+            city_id=req.city_id,
+            risk_category=req.risk_category,
+            masonry_infill=req.masonry_infill,
         )
         c3_label = "Iteration 3: Lead-Rubber Base Isolation (T=2.2s)"
         c3_summary = _summarize_result(
@@ -904,6 +977,11 @@ def api_simulate_quick(req: QuickSimulateRequest) -> dict[str, Any]:
         "building_spec": building_dict,
         "ground_motion_id": gm.id,
         "site_class": req.site_class,
+        "city_id": req.city_id,
+        "risk_category": req.risk_category,
+        "bcp_hazard": bcp_hazard,
+        "bcp_design_sa_g": (bcp_hazard.get("design_spectrum") or {}).get("sa_g") if bcp_hazard else None,
+        "masonry_infill": req.masonry_infill,
         "aftershock": req.aftershock,
         "aftershock_enabled": req.aftershock,
         "baseline_run_id": base_run_id,
@@ -966,6 +1044,36 @@ def api_get_run(run_id: str) -> dict[str, Any]:
     if run is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
     return run
+
+
+@app.get("/api/runs/{run_id}/audit-clauses")
+def api_get_run_audit_clauses(run_id: str) -> dict[str, Any]:
+    """Return clause-by-clause BCP-2021 / ACI 318 verification matrix and construction phasing."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    summary = run.get("summary") or {}
+    code_audit = summary.get("code_audit") or {}
+    clauses = code_audit.get("clauses") or []
+    passed = sum(1 for c in clauses if str(c.get("status", "")).upper() == "PASS")
+    warned = sum(1 for c in clauses if str(c.get("status", "")).upper() == "WARN")
+    failed = sum(1 for c in clauses if str(c.get("status", "")).upper() == "FAIL")
+    phasing_schedule = run.get("phasing_schedule") or summary.get("phasing_schedule") or {}
+    return {
+        "run_id": run_id,
+        "audit_hash": code_audit.get("audit_hash", ""),
+        "status_notice": code_audit.get(
+            "status_notice",
+            "PRELIMINARY DESIGN — REQUIRES LICENSED PEC/PE REVIEW",
+        ),
+        "clauses": clauses,
+        "summary_counts": {
+            "passed": passed,
+            "warned": warned,
+            "failed": failed,
+        },
+        "phasing_schedule": phasing_schedule,
+    }
 
 
 @app.get("/api/runs/{run_id}/export-ifc")
@@ -1310,6 +1418,9 @@ async def api_session_simulate_custom(
         excitation_angle_deg=0.0,
         site_class=site_class,
         aftershock=aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category or "II",
+        masonry_infill=bool(req.masonry_infill) if req.masonry_infill is not None else False,
     )
 
     iteration = int(ctx["next_iteration"])

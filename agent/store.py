@@ -58,7 +58,10 @@ class RunStore:
                     passes_code INTEGER NOT NULL DEFAULT 0,
                     run_count INTEGER NOT NULL DEFAULT 0,
                     fragility_json TEXT,
-                    pushover_json TEXT
+                    pushover_json TEXT,
+                    city_id TEXT,
+                    risk_category TEXT,
+                    masonry_infill INTEGER
                 )
                 """)
             cur.execute("""
@@ -78,7 +81,9 @@ class RunStore:
                     base_isolation_json TEXT,
                     summary_json TEXT NOT NULL,
                     telemetry_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    bcp_hazard_json TEXT,
+                    phasing_json TEXT
                 )
                 """)
             # Safe schema migration for existing SQLite databases
@@ -90,6 +95,12 @@ class RunStore:
                 cur.execute("ALTER TABLE sessions ADD COLUMN fragility_json TEXT")
             if "pushover_json" not in existing_session_cols:
                 cur.execute("ALTER TABLE sessions ADD COLUMN pushover_json TEXT")
+            if "city_id" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN city_id TEXT")
+            if "risk_category" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN risk_category TEXT")
+            if "masonry_infill" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN masonry_infill INTEGER")
 
             existing_cols = {
                 row["name"] for row in cur.execute("PRAGMA table_info(runs)").fetchall()
@@ -101,6 +112,8 @@ class RunStore:
                 ("boq_json", "TEXT NOT NULL DEFAULT '{}'"),
                 ("red_team_json", "TEXT"),
                 ("base_isolation_json", "TEXT"),
+                ("bcp_hazard_json", "TEXT"),
+                ("phasing_json", "TEXT"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -160,6 +173,11 @@ class RunStore:
                 if "base_isolation_json" in keys and row["base_isolation_json"]
                 else None
             ),
+            "phasing_schedule": (
+                json.loads(row["phasing_json"])
+                if "phasing_json" in keys and row["phasing_json"]
+                else {}
+            ),
             "summary": json.loads(row["summary_json"]),
             "telemetry": json.loads(row["telemetry_json"]),
         }
@@ -202,6 +220,7 @@ class RunStore:
         boq: dict[str, Any] | None = None,
         red_team_report: dict[str, Any] | None = None,
         base_isolation: dict[str, Any] | None = None,
+        phasing_schedule: dict[str, Any] | None = None,
     ) -> str:
         """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
@@ -210,6 +229,7 @@ class RunStore:
             dampers_list = list(dampers or [])
             jackets_list = list(jackets or [])
             boq_dict = dict(boq or summary.get("boq") or {})
+            phasing_dict = dict(phasing_schedule or summary.get("phasing_schedule") or {})
             record = {
                 "run_id": resolved_id,
                 "session_id": session_id,
@@ -224,6 +244,7 @@ class RunStore:
                 "boq": boq_dict,
                 "red_team_report": red_team_report,
                 "base_isolation": base_isolation,
+                "phasing_schedule": phasing_dict,
                 "summary": summary,
                 "telemetry": telemetry,
             }
@@ -234,8 +255,8 @@ class RunStore:
                 INSERT OR REPLACE INTO runs (
                     run_id, session_id, iteration, label, building_spec_json,
                     ground_motion_id, braces_json, dampers_json, jackets_json,
-                    source_ifc_path, boq_json, red_team_json, base_isolation_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_ifc_path, boq_json, red_team_json, base_isolation_json, phasing_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -259,6 +280,7 @@ class RunStore:
                         if base_isolation is not None
                         else None
                     ),
+                    json.dumps(phasing_dict),
                     json.dumps(summary),
                     json.dumps(telemetry),
                     now,
