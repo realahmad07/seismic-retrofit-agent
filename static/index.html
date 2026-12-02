@@ -133,6 +133,7 @@
       <div class="segmented segmented-inline header-seg" role="tablist" aria-label="Workspace Mode">
         <button id="btn-ws-building" class="seg-btn active" type="button">Building Audit</button>
         <button id="btn-ws-district" class="seg-btn" type="button">District Triage</button>
+        <button id="btn-ws-citymap" class="seg-btn" type="button">City Map (Tier 1)</button>
       </div>
     </div>
     <div id="active-context-label" class="header-center mono-sm">Loading catalog...</div>
@@ -699,6 +700,147 @@
     </div>
   </section>
 
+  <!-- Full-Workspace Sunlit 3D City Map Digital Twin (Tier 1) -->
+  <section id="city-map-overlay" class="city-map-overlay hidden" aria-label="City Map Tier 1 Digital Twin">
+    <canvas id="citymap-canvas"></canvas>
+    <div id="cm-landmark-pins" class="cm-landmark-pins"></div>
+
+    <!-- Top Preset & Live OSM Strip -->
+    <div id="cm-preset-strip" class="cm-preset-strip hud-panel">
+      <button class="cm-preset-btn active" type="button" data-preset="air_uni_kharian">Air Uni Kharian</button>
+      <button class="cm-preset-btn" type="button" data-preset="google_pakistan_isb">Google Office PK</button>
+      <button class="cm-preset-btn" type="button" data-preset="liberty_lahore">Liberty Lahore</button>
+      <button class="cm-preset-btn" type="button" data-preset="g10_islamabad">G-10 Islamabad</button>
+      <button class="cm-preset-btn" type="button" data-preset="upper_adda_mzf">Muzaffarabad</button>
+      <button class="cm-preset-btn" type="button" data-preset="jinnah_rd_quetta">Quetta</button>
+      <div class="cm-osm-wrap">
+        <button id="btn-cm-osm-toggle" class="cm-osm-toggle-btn" type="button">Live OSM / Lat,Lon</button>
+        <div id="cm-osm-popover" class="cm-osm-popover hud-panel hidden">
+          <div class="section-label" style="margin-bottom: 4px;">OVERPASS LIVE NEIGHBORHOOD</div>
+          <div class="cm-osm-grid">
+            <label class="mini-field">
+              <span class="mono-xs muted">Latitude</span>
+              <input id="inp-cm-lat" class="hud-input mono-xs" type="number" step="0.0001" value="33.7138" placeholder="33.7138" />
+            </label>
+            <label class="mini-field">
+              <span class="mono-xs muted">Longitude</span>
+              <input id="inp-cm-lon" class="hud-input mono-xs" type="number" step="0.0001" value="73.0630" placeholder="73.0630" />
+            </label>
+          </div>
+          <button id="btn-cm-fetch-osm" class="btn btn-primary btn-compact" type="button">Fetch Live OSM</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top-Right View Layer Controls -->
+    <div class="cm-layer-bar hud-panel" role="toolbar" aria-label="City Map View Layers">
+      <div class="segmented segmented-inline cm-layer-seg" role="tablist">
+        <button id="btn-cm-layer-facades" class="seg-btn active" type="button">Realistic Facades</button>
+        <button id="btn-cm-layer-risk" class="seg-btn" type="button">Risk Heatmap</button>
+      </div>
+      <button id="btn-cm-sat-ground" class="cm-layer-btn active" type="button">Satellite Ground</button>
+      <button id="btn-cm-shake" class="cm-shake-btn" type="button">SHAKE CITY</button>
+    </div>
+
+    <!-- Left Control Rail -->
+    <aside id="cm-left-rail" class="cm-rail cm-left-rail hud-panel custom-scroll">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">TIER 1 CITY TRIAGE</span>
+          <span id="cm-source-badge" class="micro-badge badge-cobalt">SUNLIT TWIN</span>
+        </div>
+        <div class="scenario-field">
+          <label for="select-cm-site" class="section-label" style="font-size:9.5px; margin-bottom:3px;">SOIL SITE CLASS (BCP-2021)</label>
+          <select id="select-cm-site" class="hud-select">
+            <option value="B">Site Class B: Rock (760 &lt; Vs &le; 1500 m/s)</option>
+            <option value="C">Site Class C: Dense Soil / Soft Rock</option>
+            <option value="D" selected>Site Class D: Stiff Soil (180–360 m/s)</option>
+            <option value="E">Site Class E: Soft Clay Soil (Vs &lt; 180 m/s)</option>
+          </select>
+        </div>
+        <div class="cm-slider-field">
+          <div class="cm-slider-head">
+            <span class="section-label" style="font-size:9.5px; margin:0;">TARGET PGA</span>
+            <span id="val-cm-pga" class="mono-xs cm-slider-val">0.34 g</span>
+          </div>
+          <input id="inp-cm-pga" class="cad-slider" type="range" min="0.10" max="0.80" step="0.02" value="0.34" />
+        </div>
+        <div class="cm-slider-field">
+          <div class="cm-slider-head">
+            <span class="section-label" style="font-size:9.5px; margin:0;">GRANT BUDGET</span>
+            <span id="val-cm-budget" class="mono-xs cm-slider-val">$55,000</span>
+          </div>
+          <input id="inp-cm-budget" class="cad-slider" type="range" min="5000" max="200000" step="2500" value="55000" />
+        </div>
+      </div>
+
+      <div class="rail-section">
+        <span class="section-label">BUILDING FILTER</span>
+        <div class="cm-filter-grid" role="group" aria-label="Filter Buildings">
+          <button class="cm-filter-btn active" type="button" data-filter="all">All</button>
+          <button class="cm-filter-btn" type="button" data-filter="critical">Critical</button>
+          <button class="cm-filter-btn" type="button" data-filter="soft_story">Soft-Story</button>
+          <button class="cm-filter-btn" type="button" data-filter="landmark">Landmarks</button>
+        </div>
+      </div>
+
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">0/1 KNAPSACK SUMMARY</span>
+          <span class="micro-badge badge-neutral">FEMA P-58</span>
+        </div>
+        <div class="cm-kpi-grid">
+          <div class="cm-kpi-cell">
+            <div class="metric-k">FUNDED</div>
+            <div id="cm-kpi-funded" class="cm-kpi-v mono">—</div>
+          </div>
+          <div class="cm-kpi-cell">
+            <div class="metric-k">COLLAPSE RISK</div>
+            <div id="cm-kpi-risk" class="cm-kpi-v mono">—</div>
+          </div>
+          <div class="cm-kpi-cell">
+            <div class="metric-k">LIVES PROTECTED</div>
+            <div id="cm-kpi-lives" class="cm-kpi-v mono">—</div>
+          </div>
+          <div class="cm-kpi-cell">
+            <div class="metric-k">PORTFOLIO ROI</div>
+            <div id="cm-kpi-roi" class="cm-kpi-v mono">—</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Right Inspector Rail -->
+    <aside id="cm-right-rail" class="cm-rail cm-right-rail hud-panel custom-scroll">
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">BUILDING INSPECTOR</span>
+          <span id="cm-bldg-status" class="micro-badge badge-neutral">STANDBY</span>
+        </div>
+        <div id="cm-bldg-name" class="cm-bldg-name">Select a 3D Building</div>
+        <div id="cm-bldg-meta" class="cm-bldg-meta mono-xs muted">Click any building footprint or landmark pin in the sunlit city twin.</div>
+        <div id="cm-bldg-metrics" class="cm-bldg-metrics"></div>
+      </div>
+
+      <div class="rail-section">
+        <div class="section-header">
+          <span class="section-label">2D CAD BLUEPRINT</span>
+          <span class="mono-xs muted">PLAN + BAY GRID</span>
+        </div>
+        <div class="cm-blueprint-wrap">
+          <canvas id="cm-blueprint-canvas" width="290" height="190"></canvas>
+        </div>
+      </div>
+
+      <div class="rail-section cm-tier2-section">
+        <div id="cm-tier2-progress" class="progress-note hidden"></div>
+        <button id="btn-cm-enter-tier2" class="btn btn-primary cm-tier2-btn" type="button">
+          Launch Real OpenSeesPy Deep Twin (Tier 2) &rarr;
+        </button>
+      </div>
+    </aside>
+  </section>
+
   <!-- OpenSeesPy Analytical V&V Benchmark Modal -->
   <div id="vv-modal" class="vv-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="vv-modal-title">
     <div class="vv-modal-shell hud-panel">
@@ -732,5 +874,6 @@
   </div>
 
   <script type="module" src="/static/app.js"></script>
+  <script type="module" src="/static/city_map.js"></script>
 </body>
 </html>

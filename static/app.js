@@ -6,7 +6,7 @@ const USD_TO_PKR = 276.4;
 const state = {
   catalog: null,
   currency: "USD",
-  workspaceMode: "building", // "building" | "district"
+  workspaceMode: "building", // "building" | "citymap" | "district"
   sourceType: "archetype", // "archetype" | "ifc"
   uploadedIfcPath: null,
   targetDriftPct: 2.0,
@@ -191,9 +191,11 @@ const el = {
   scaleVal: document.getElementById("scale-val"),
   btnShake: document.getElementById("btn-shake"),
   btnWsBuilding: document.getElementById("btn-ws-building"),
+  btnWsCitymap: document.getElementById("btn-ws-citymap"),
   btnWsDistrict: document.getElementById("btn-ws-district"),
   btnCurrUsd: document.getElementById("btn-curr-usd"),
   btnCurrPkr: document.getElementById("btn-curr-pkr"),
+  cityMapOverlay: document.getElementById("city-map-overlay"),
   districtTriageOverlay: document.getElementById("district-triage-overlay"),
   lblDistrictBudget: document.getElementById("lbl-district-budget"),
   inpDistrictBudgetSlider: document.getElementById("inp-district-budget-slider"),
@@ -3425,6 +3427,7 @@ function setCurrency(curr) {
   } else if (state.portfolioPresets?.presets) {
     renderDistrictPresetsPreview(state.portfolioPresets.presets);
   }
+  window.refreshCityMapCurrency?.(state.currency);
 }
 
 function populateDistrictGroundMotions() {
@@ -3491,13 +3494,29 @@ async function loadPortfolioPresets() {
 }
 
 function setWorkspaceMode(mode) {
-  state.workspaceMode = mode === "district" ? "district" : "building";
-  const isDistrict = state.workspaceMode === "district";
-  el.btnWsBuilding?.classList.toggle("active", !isDistrict);
+  const normalized = mode === "district" ? "district" : mode === "citymap" ? "citymap" : "building";
+  state.workspaceMode = normalized;
+  const isBuilding = normalized === "building";
+  const isCityMap = normalized === "citymap";
+  const isDistrict = normalized === "district";
+
+  el.btnWsBuilding?.classList.toggle("active", isBuilding);
+  (el.btnWsCitymap || document.getElementById("btn-ws-citymap"))?.classList.toggle("active", isCityMap);
   el.btnWsDistrict?.classList.toggle("active", isDistrict);
+
+  const cityOverlay = el.cityMapOverlay || document.getElementById("city-map-overlay");
+  if (cityOverlay) {
+    cityOverlay.classList.toggle("hidden", !isCityMap);
+  }
   if (el.districtTriageOverlay) {
     el.districtTriageOverlay.classList.toggle("hidden", !isDistrict);
   }
+
+  window.setCityMapActive?.(isCityMap);
+  if (isCityMap) {
+    window.refreshCityMapCurrency?.(state.currency);
+  }
+
   if (isDistrict) {
     populateDistrictGroundMotions();
     if (el.lblDistrictBudget) {
@@ -3512,6 +3531,26 @@ function setWorkspaceMode(mode) {
     }
   }
 }
+
+/** Bridge from Tier 1 City Map into Tier 2 Building Audit Split Compare. */
+window.loadTier2SessionFromCityMap = async function loadTier2SessionFromCityMap(data) {
+  if (!data?.session_id) return;
+  if (el.btnWsBuilding) {
+    el.btnWsBuilding.click();
+  } else {
+    setWorkspaceMode("building");
+  }
+  await refreshSessions();
+  await loadSessionDetail(data.session_id);
+  const buildingName = data.building_spec?.name || state.activeRun?.building_spec?.name;
+  if (buildingName && el.contextLabel) {
+    const gmId = state.activeRun?.ground_motion_id || data.building_spec?.ground_motion_id || "";
+    el.contextLabel.textContent = gmId ? `${buildingName} @ ${gmId}` : buildingName;
+  }
+  if (el.btnViewSplit) {
+    el.btnViewSplit.click();
+  }
+};
 
 function renderDistrictPortfolio(data) {
   if (!data) return;
@@ -3721,6 +3760,7 @@ function scheduleDistrictReallocate() {
 el.btnCurrUsd?.addEventListener("click", () => setCurrency("USD"));
 el.btnCurrPkr?.addEventListener("click", () => setCurrency("PKR"));
 el.btnWsBuilding?.addEventListener("click", () => setWorkspaceMode("building"));
+(el.btnWsCitymap || document.getElementById("btn-ws-citymap"))?.addEventListener("click", () => setWorkspaceMode("citymap"));
 el.btnWsDistrict?.addEventListener("click", () => setWorkspaceMode("district"));
 el.btnRunDistrictTriage?.addEventListener("click", () => runDistrictTriage());
 
