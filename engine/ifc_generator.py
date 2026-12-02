@@ -16,6 +16,7 @@ import ifcopenshell.api.unit
 import numpy as np
 
 from engine.schemas import BuildingSpec
+from engine.solver import resolve_active_topology
 
 
 def _placement_matrix(
@@ -333,6 +334,11 @@ def generate_ifc_from_spec(spec: BuildingSpec, output_path: str) -> str:
     beam_w = float(spec.beam_w_m)
     beam_h = float(spec.beam_h_m)
 
+    topo = resolve_active_topology(spec)
+    active_grid_nodes = topo["active_grid_nodes"]
+    active_x_bays = topo["active_x_bays"]
+    active_y_bays = topo["active_y_bays"]
+
     for story_idx, (storey, elev, h) in enumerate(
         zip(storeys, elevations, spec.story_heights), start=1
     ):
@@ -352,6 +358,8 @@ def generate_ifc_from_spec(spec: BuildingSpec, output_path: str) -> str:
 
         for iy, y in enumerate(y_grid):
             for ix, x in enumerate(x_grid):
+                if (ix, iy) not in active_grid_nodes:
+                    continue
                 col = ifcopenshell.api.root.create_entity(
                     model,
                     ifc_class="IfcColumn",
@@ -371,6 +379,8 @@ def generate_ifc_from_spec(spec: BuildingSpec, output_path: str) -> str:
         z_top = elev + float(h)
         for iy, y in enumerate(y_grid):
             for ix in range(len(x_grid) - 1):
+                if (iy, ix) not in active_x_bays:
+                    continue
                 x1, x2 = x_grid[ix], x_grid[ix + 1]
                 span = x2 - x1
                 beam_x = ifcopenshell.api.root.create_entity(
@@ -400,6 +410,8 @@ def generate_ifc_from_spec(spec: BuildingSpec, output_path: str) -> str:
 
         for ix, x in enumerate(x_grid):
             for iy in range(len(y_grid) - 1):
+                if (ix, iy) not in active_y_bays:
+                    continue
                 y1, y2 = y_grid[iy], y_grid[iy + 1]
                 span = y2 - y1
                 beam_y = ifcopenshell.api.root.create_entity(

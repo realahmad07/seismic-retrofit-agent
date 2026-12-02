@@ -41,9 +41,11 @@ from engine.bcp_hazard import (
 from engine.city_map import (
     building_footprint_to_spec,
     evaluate_city_triage,
+    fetch_air_uni_kharian_osm,
     fetch_osm_neighborhood,
     get_city_map_preset,
     list_city_map_presets,
+    sanitize_city_layout,
 )
 from engine.dxf_exporter import export_retrofit_dxf
 from engine.ifc_exporter import export_retrofitted_ifc
@@ -70,7 +72,7 @@ from engine.schemas import (
     SimulationResult,
 )
 from engine.seismograph import ensure_sample_at2, parse_seismograph_bytes
-from engine.solver import run_simulation
+from engine.solver import resolve_active_topology, run_simulation
 from engine.spectrum import compute_response_spectrum
 from engine.vision_twin import analyze_building_photo, ensure_sample_building_photo
 from engine.vv_benchmark import run_vv_benchmark
@@ -184,10 +186,13 @@ def _validate_retrofit_grid_bounds(
     dampers: Sequence[DamperSpec],
     jackets: Sequence[ColumnJacketSpec],
 ) -> None:
-    """Validate that all brace, damper, and column jacket indices lie within BuildingSpec bounds."""
+    """Validate that all brace, damper, and column jacket indices lie within active BuildingSpec bounds."""
     n_stories = len(building.story_heights)
     n_x_bays = len(building.x_bays)
     n_y_bays = len(building.y_bays)
+    topo = resolve_active_topology(building)
+    active_x_bays = topo["active_x_bays"]
+    active_y_bays = topo["active_y_bays"]
 
     def _check_bay_element(kind: str, idx: int, item: BraceSpec | DamperSpec) -> None:
         if not (1 <= item.story <= n_stories):
@@ -215,6 +220,14 @@ def _validate_retrofit_grid_bounds(
                         f"for axis='X' (valid: 0..{n_y_bays})."
                     ),
                 )
+            if (item.grid_line, item.bay_index) not in active_x_bays:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] X bay (grid_line={item.grid_line}, bay_index={item.bay_index}) "
+                        f"is inactive/void for footprint '{building.footprint_shape}'."
+                    ),
+                )
         else:
             if not (0 <= item.bay_index < n_y_bays):
                 raise HTTPException(
@@ -230,6 +243,14 @@ def _validate_retrofit_grid_bounds(
                     detail=(
                         f"{kind}[{idx}] grid_line={item.grid_line} is out of bounds "
                         f"for axis='Y' (valid: 0..{n_x_bays})."
+                    ),
+                )
+            if (item.grid_line, item.bay_index) not in active_y_bays:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{kind}[{idx}] Y bay (grid_line={item.grid_line}, bay_index={item.bay_index}) "
+                        f"is inactive/void for footprint '{building.footprint_shape}'."
                     ),
                 )
 
@@ -321,6 +342,10 @@ def _summarize_result(
         "masonry_infill_enabled": getattr(res, "masonry_infill_enabled", False),
         "infill_panel_count": getattr(res, "infill_panel_count", 0),
         "crushed_infill_panels": getattr(res, "crushed_infill_panels", 0),
+        "base_isolated": getattr(res, "base_isolated", False),
+        "isolator_count": getattr(res, "isolator_count", 0),
+        "peak_isolator_disp_mm": getattr(res, "peak_isolator_disp_mm", 0.0),
+        "isolation_shear_reduction_pct": getattr(res, "isolation_shear_reduction_pct", 0.0),
         "runtime_sec": res.runtime_sec,
     }
     if rationale:
@@ -332,33 +357,83 @@ def _summarize_result(
     return summary
 
 
+def _select_balanced_perimeter_bays(
+    building: BuildingSpec,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """Select balanced active perimeter (grid_line, bay_index) pairs along X and Y axes."""
+    topo = resolve_active_topology(building)
+    active_x = topo["active_x_bays"]
+    active_y = topo["active_y_bays"]
+
+    if building.cell_mask is None:
+        x_lines = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
+        y_lines = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
+        x_sel = [(g, 0) for g in x_lines if (g, 0) in active_x]
+        y_sel = [(g, 0) for g in y_lines if (g, 0) in active_y]
+        return x_sel, y_sel
+
+    def _pick_axis_bays(
+        bays_map: dict[tuple[int, int], bool], n_bays_along_axis: int
+    ) -> list[tuple[int, int]]:
+        perim = sorted(k for k, is_p in bays_map.items() if is_p)
+        if not perim:
+            perim = sorted(bays_map.keys())
+        if not perim:
+            return []
+
+        by_grid: dict[int, list[int]] = {}
+        for g, b in perim:
+            by_grid.setdefault(g, []).append(b)
+
+        g_min = min(by_grid)
+        g_max = max(by_grid)
+        mid_idx = (n_bays_along_axis - 1) / 2.0
+        center_bay = round(mid_idx)
+        chosen: list[tuple[int, int]] = []
+
+        target_lines = [g_min] if g_min == g_max else [g_min, g_max]
+        for g in target_lines:
+            bays = sorted(by_grid[g])
+            if len(bays) >= 2 and center_bay not in bays and bays[0] < center_bay < bays[-1]:
+                chosen.append((g, bays[0]))
+                chosen.append((g, bays[-1]))
+            else:
+                best_b = min(bays, key=lambda b: (abs(b - mid_idx), b))
+                chosen.append((g, best_b))
+        return chosen
+
+    return (
+        _pick_axis_bays(active_x, len(building.x_bays)),
+        _pick_axis_bays(active_y, len(building.y_bays)),
+    )
+
+
 def _build_xy_braces(
     building: BuildingSpec,
     stories: Sequence[int],
     pattern: Literal["X_BRACE", "DIAGONAL"] = "DIAGONAL",
     area_cm2: float = 25.0,
 ) -> list[BraceSpec]:
-    x_perim = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
-    y_perim = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
+    x_sel, y_sel = _select_balanced_perimeter_bays(building)
     braces: list[BraceSpec] = []
     for s in stories:
-        for g in x_perim:
+        for g, b in x_sel:
             braces.append(
                 BraceSpec(
                     story=s,
                     axis="X",
-                    bay_index=0,
+                    bay_index=b,
                     grid_line=g,
                     pattern=pattern,
                     area_cm2=area_cm2,
                 )
             )
-        for g in y_perim:
+        for g, b in y_sel:
             braces.append(
                 BraceSpec(
                     story=s,
                     axis="Y",
-                    bay_index=0,
+                    bay_index=b,
                     grid_line=g,
                     pattern=pattern,
                     area_cm2=area_cm2,
@@ -850,30 +925,29 @@ def _execute_quick_compare(
     )
 
     # 2. Candidate 2: Open-Ground-Floor Hybrid (S1 RC Column Jacket + S1/S2 Viscous Dampers)
-    x_perim = [0] if len(building.y_bays) == 0 else [0, len(building.y_bays)]
-    y_perim = [0] if len(building.x_bays) == 0 else [0, len(building.x_bays)]
+    x_sel, y_sel = _select_balanced_perimeter_bays(building)
     damper_stories = [1, 2] if n_stories >= 2 else [1]
     c2_dampers = [
         DamperSpec(
             story=s,
             axis="X",
-            bay_index=0,
+            bay_index=b,
             grid_line=g,
             pattern="DIAGONAL",
             damping_coeff_kns_m=650.0,
         )
         for s in damper_stories
-        for g in x_perim
+        for g, b in x_sel
     ] + [
         DamperSpec(
             story=1,
             axis="Y",
-            bay_index=0,
+            bay_index=b,
             grid_line=g,
             pattern="DIAGONAL",
             damping_coeff_kns_m=650.0,
         )
-        for g in y_perim
+        for g, b in y_sel
     ]
     c2_jackets = [ColumnJacketSpec(story=1, added_thickness_m=0.12)]
     c2_plan = RetrofitPlan(dampers=c2_dampers, jackets=c2_jackets)
@@ -1745,7 +1819,9 @@ def _merge_preset_with_live_osm(
     if osm_data.get("source_mode") != "live_overpass_osm":
         return preset
 
+    preset_id = str(preset.get("id") or "").strip() or None
     merged_buildings = [dict(b) for b in preset.get("buildings", [])]
+    existing_ids = {str(b.get("id")) for b in merged_buildings}
     existing_centers = [
         b.get("centroid_m") or [0.0, 0.0] for b in merged_buildings
     ]
@@ -1753,6 +1829,8 @@ def _merge_preset_with_live_osm(
     for ob in osm_data.get("buildings", []):
         if len(merged_buildings) >= 60:
             break
+        if str(ob.get("id")) in existing_ids:
+            continue
         oc = ob.get("centroid_m") or [0.0, 0.0]
         overlaps = any(
             math.hypot(float(oc[0]) - float(ec[0]), float(oc[1]) - float(ec[1])) < 16.0
@@ -1762,12 +1840,17 @@ def _merge_preset_with_live_osm(
             continue
         b_copy = dict(ob)
         b_copy["landmark"] = False
+        if preset_id and not b_copy.get("preset_id"):
+            b_copy["preset_id"] = preset_id
         merged_buildings.append(b_copy)
+        existing_ids.add(str(b_copy.get("id")))
         existing_centers.append(oc)
         added_osm += 1
 
     preset_roads = [dict(r) for r in preset.get("roads_m", [])]
     extra_roads = [dict(r) for r in osm_data.get("roads_m", [])[:12]]
+    all_roads = preset_roads + extra_roads
+    merged_buildings = sanitize_city_layout(merged_buildings, all_roads)
     road_names = list(preset.get("road_names", []))
     for rname in osm_data.get("road_names", []):
         if rname not in road_names:
@@ -1776,7 +1859,7 @@ def _merge_preset_with_live_osm(
     return {
         **preset,
         "buildings": merged_buildings,
-        "roads_m": preset_roads + extra_roads,
+        "roads_m": all_roads,
         "road_names": road_names[:8],
         "source_mode": "merged_preset_plus_live_osm",
         "live_osm_added": added_osm,
@@ -1892,12 +1975,15 @@ async def api_city_map_preset_detail(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     if live_osm:
-        osm_data = await asyncio.to_thread(
-            fetch_osm_neighborhood,
-            float(preset["lat"]),
-            float(preset["lon"]),
-            280,
-        )
+        if preset["id"] == "air_uni_kharian":
+            osm_data = await asyncio.to_thread(fetch_air_uni_kharian_osm, 420)
+        else:
+            osm_data = await asyncio.to_thread(
+                fetch_osm_neighborhood,
+                float(preset["lat"]),
+                float(preset["lon"]),
+                280,
+            )
         preset = _merge_preset_with_live_osm(preset, osm_data)
 
     return _evaluate_city_map_payload(

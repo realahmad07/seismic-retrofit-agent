@@ -13,11 +13,14 @@ from engine.schemas import BuildingSpec, ColumnJacketSpec, RetrofitPlan
 from engine.solver import (
     REBAR_E_KPA,
     RECOVERY_ALGORITHMS,
-    _bay_corner_nodes,
     _create_rc_fiber_section,
+    _is_active_bay,
+    _nearest_active_master_node,
     _rect_torsion_j,
     _set_algorithm,
+    _validate_bay_bounds,
     add_steel_braces,
+    resolve_active_topology,
 )
 
 
@@ -166,6 +169,12 @@ def run_pushover_analysis(
     n_stories = len(building_spec.story_heights)
     total_height = sum(building_spec.story_heights)
 
+    topo = resolve_active_topology(building_spec)
+    active_grid_nodes: set[tuple[int, int]] = topo["active_grid_nodes"]
+    active_x_bays: dict[tuple[int, int], bool] = topo["active_x_bays"]
+    active_y_bays: dict[tuple[int, int], bool] = topo["active_y_bays"]
+    ordered_active_nodes = sorted(active_grid_nodes, key=lambda pt: (pt[1], pt[0]))
+
     node_lookup: dict[tuple[int, int, int], int] = {}
     foundation_nodes: dict[tuple[int, int], int] = {}
     base_node_tags: list[int] = []
@@ -173,37 +182,32 @@ def run_pushover_analysis(
 
     node_tag = 1
     if is_isolated:
-        for iy, y in enumerate(ys):
-            for ix, x in enumerate(xs):
-                ops.node(node_tag, x, y, 0.0)
-                ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
-                foundation_nodes[(ix, iy)] = node_tag
-                base_node_tags.append(node_tag)
-                node_tag += 1
+        for ix, iy in ordered_active_nodes:
+            ops.node(node_tag, xs[ix], ys[iy], 0.0)
+            ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+            foundation_nodes[(ix, iy)] = node_tag
+            base_node_tags.append(node_tag)
+            node_tag += 1
 
     for iz, z in enumerate(zs):
-        for iy, y in enumerate(ys):
-            for ix, x in enumerate(xs):
-                ops.node(node_tag, x, y, z)
-                node_lookup[(ix, iy, iz)] = node_tag
-                story_nodes[iz].append(node_tag)
-                if iz == 0 and not is_isolated:
-                    ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
-                    base_node_tags.append(node_tag)
-                node_tag += 1
+        for ix, iy in ordered_active_nodes:
+            ops.node(node_tag, xs[ix], ys[iy], z)
+            node_lookup[(ix, iy, iz)] = node_tag
+            story_nodes[iz].append(node_tag)
+            if iz == 0 and not is_isolated:
+                ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+                base_node_tags.append(node_tag)
+            node_tag += 1
 
-    # Midspan nodes for CHEVRON braces
+    # Midspan nodes for CHEVRON braces (auto-skip inactive void bays)
     midspan_nodes: dict[tuple[str, int, int, int], int] = {}
     for brace in braces_list:
         if brace.pattern == "CHEVRON":
-            _bay_corner_nodes(
-                building_spec,
-                brace.story,
-                brace.axis,
-                brace.bay_index,
-                brace.grid_line,
-                node_lookup,
+            _validate_bay_bounds(
+                building_spec, brace.story, brace.axis, brace.bay_index, brace.grid_line
             )
+            if not _is_active_bay(topo, brace.axis, brace.bay_index, brace.grid_line):
+                continue
             key = (brace.axis, brace.story, brace.bay_index, brace.grid_line)
             if key not in midspan_nodes:
                 if brace.axis == "X":
@@ -217,11 +221,10 @@ def run_pushover_analysis(
                 node_tag += 1
 
     # Rigid floor diaphragms
-    center_ix = (nx - 1) // 2
-    center_iy = (ny - 1) // 2
+    master_ix, master_iy = _nearest_active_master_node(active_grid_nodes, xs, ys)
     diaphragm_start = 0 if is_isolated else 1
     for s in range(diaphragm_start, nz):
-        master_tag = node_lookup[(center_ix, center_iy, s)]
+        master_tag = node_lookup[(master_ix, master_iy, s)]
         slaves = [t for t in story_nodes[s] if t != master_tag]
         if slaves:
             ops.rigidDiaphragm(3, master_tag, *slaves)
@@ -300,49 +303,46 @@ def run_pushover_analysis(
     ele_tag = 1
     for s in range(1, nz):
         int_tag = jacket_int_tags.get(s, col_s1_int_tag if s == 1 else 1)
-        for iy in range(ny):
-            for ix in range(nx):
-                ops.element(
-                    "dispBeamColumn",
-                    ele_tag,
-                    node_lookup[(ix, iy, s - 1)],
-                    node_lookup[(ix, iy, s)],
-                    1,
-                    int_tag,
-                )
+        for ix, iy in ordered_active_nodes:
+            ops.element(
+                "dispBeamColumn",
+                ele_tag,
+                node_lookup[(ix, iy, s - 1)],
+                node_lookup[(ix, iy, s)],
+                1,
+                int_tag,
+            )
+            ele_tag += 1
+
+    for s in range(1, nz):
+        for iy, ix in sorted(active_x_bays):
+            ni = node_lookup[(ix, iy, s)]
+            nj = node_lookup[(ix + 1, iy, s)]
+            key = ("X", s, ix, iy)
+            if key in midspan_nodes:
+                n_mid = midspan_nodes[key]
+                ops.element("dispBeamColumn", ele_tag, ni, n_mid, 2, 3)
+                ele_tag += 1
+                ops.element("dispBeamColumn", ele_tag, n_mid, nj, 2, 3)
+                ele_tag += 1
+            else:
+                ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
                 ele_tag += 1
 
     for s in range(1, nz):
-        for iy in range(ny):
-            for ix in range(nx - 1):
-                ni = node_lookup[(ix, iy, s)]
-                nj = node_lookup[(ix + 1, iy, s)]
-                key = ("X", s, ix, iy)
-                if key in midspan_nodes:
-                    n_mid = midspan_nodes[key]
-                    ops.element("dispBeamColumn", ele_tag, ni, n_mid, 2, 3)
-                    ele_tag += 1
-                    ops.element("dispBeamColumn", ele_tag, n_mid, nj, 2, 3)
-                    ele_tag += 1
-                else:
-                    ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
-                    ele_tag += 1
-
-    for s in range(1, nz):
-        for ix in range(nx):
-            for iy in range(ny - 1):
-                ni = node_lookup[(ix, iy, s)]
-                nj = node_lookup[(ix, iy + 1, s)]
-                key = ("Y", s, iy, ix)
-                if key in midspan_nodes:
-                    n_mid = midspan_nodes[key]
-                    ops.element("dispBeamColumn", ele_tag, ni, n_mid, 2, 3)
-                    ele_tag += 1
-                    ops.element("dispBeamColumn", ele_tag, n_mid, nj, 2, 3)
-                    ele_tag += 1
-                else:
-                    ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
-                    ele_tag += 1
+        for ix, iy in sorted(active_y_bays):
+            ni = node_lookup[(ix, iy, s)]
+            nj = node_lookup[(ix, iy + 1, s)]
+            key = ("Y", s, iy, ix)
+            if key in midspan_nodes:
+                n_mid = midspan_nodes[key]
+                ops.element("dispBeamColumn", ele_tag, ni, n_mid, 2, 3)
+                ele_tag += 1
+                ops.element("dispBeamColumn", ele_tag, n_mid, nj, 2, 3)
+                ele_tag += 1
+            else:
+                ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
+                ele_tag += 1
 
     add_steel_braces(
         building=building_spec,
@@ -351,44 +351,43 @@ def run_pushover_analysis(
         midspan_nodes=midspan_nodes,
         start_ele_tag=ele_tag + 100,
         brace_mat_tag=9000,
+        topology=topo,
     )
 
     if is_isolated and active_isolation is not None:
         iso_ele_tag = ele_tag + 2000
-        for iy in range(ny):
-            for ix in range(nx - 1):
-                ops.element(
-                    "elasticBeamColumn",
-                    iso_ele_tag,
-                    node_lookup[(ix, iy, 0)],
-                    node_lookup[(ix + 1, iy, 0)],
-                    1.0,
-                    2.0e8,
-                    8.0e7,
-                    0.05,
-                    0.05,
-                    0.05,
-                    2,
-                )
-                iso_ele_tag += 1
-        for iy in range(ny - 1):
-            for ix in range(nx):
-                ops.element(
-                    "elasticBeamColumn",
-                    iso_ele_tag,
-                    node_lookup[(ix, iy, 0)],
-                    node_lookup[(ix, iy + 1, 0)],
-                    1.0,
-                    2.0e8,
-                    8.0e7,
-                    0.05,
-                    0.05,
-                    0.05,
-                    2,
-                )
-                iso_ele_tag += 1
+        for iy, ix in sorted(active_x_bays):
+            ops.element(
+                "elasticBeamColumn",
+                iso_ele_tag,
+                node_lookup[(ix, iy, 0)],
+                node_lookup[(ix + 1, iy, 0)],
+                1.0,
+                2.0e8,
+                8.0e7,
+                0.05,
+                0.05,
+                0.05,
+                2,
+            )
+            iso_ele_tag += 1
+        for ix, iy in sorted(active_y_bays):
+            ops.element(
+                "elasticBeamColumn",
+                iso_ele_tag,
+                node_lookup[(ix, iy, 0)],
+                node_lookup[(ix, iy + 1, 0)],
+                1.0,
+                2.0e8,
+                8.0e7,
+                0.05,
+                0.05,
+                0.05,
+                2,
+            )
+            iso_ele_tag += 1
 
-        n_grid = nx * ny
+        n_grid = len(active_grid_nodes)
         m_total = n_stories * n_grid * building_spec.floor_mass_per_node_t
         w_total = m_total * 9.81
         k_d_total = m_total * ((2.0 * math.pi / active_isolation.target_period_s) ** 2)
@@ -402,36 +401,35 @@ def run_pushover_analysis(
         ops.uniaxialMaterial("Steel01", 9801, q_d, k_1, b_iso)
         ops.uniaxialMaterial("Elastic", 9802, 1.0e6)
 
-        for iy in range(ny):
-            for ix in range(nx):
-                ops.element(
-                    "twoNodeLink",
-                    iso_ele_tag,
-                    foundation_nodes[(ix, iy)],
-                    node_lookup[(ix, iy, 0)],
-                    "-mat",
-                    9800,
-                    9801,
-                    9801,
-                    9802,
-                    9802,
-                    9802,
-                    "-dir",
-                    1,
-                    2,
-                    3,
-                    4,
-                    5,
-                    6,
-                    "-orient",
-                    0,
-                    0,
-                    1,
-                    1,
-                    0,
-                    0,
-                )
-                iso_ele_tag += 1
+        for ix, iy in ordered_active_nodes:
+            ops.element(
+                "twoNodeLink",
+                iso_ele_tag,
+                foundation_nodes[(ix, iy)],
+                node_lookup[(ix, iy, 0)],
+                "-mat",
+                9800,
+                9801,
+                9801,
+                9802,
+                9802,
+                9802,
+                "-dir",
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                "-orient",
+                0,
+                0,
+                1,
+                1,
+                0,
+                0,
+            )
+            iso_ele_tag += 1
 
     # 1. Gravity analysis (10 steps with LoadControl(0.1))
     ops.timeSeries("Constant", 10)
@@ -473,10 +471,12 @@ def run_pushover_analysis(
                 ops.load(n_tag, 0.0, f_node, 0.0, 0.0, 0.0, 0.0)
 
     # 3. Displacement-controlled pushover
-    control_roof_node = node_lookup[(center_ix, center_iy, nz - 1)]
+    control_roof_node = node_lookup[(master_ix, master_iy, nz - 1)]
     target_disp = (max_roof_drift_pct / 100.0) * total_height
     du = target_disp / max(1, steps)
-    total_weight_kn = n_stories * (nx * ny) * building_spec.floor_mass_per_node_t * 9.81
+    total_weight_kn = (
+        n_stories * len(active_grid_nodes) * building_spec.floor_mass_per_node_t * 9.81
+    )
 
     ops.test("NormDispIncr", 1e-5, 25)
     ops.algorithm("Newton")
@@ -507,8 +507,8 @@ def run_pushover_analysis(
 
         max_story_drift_pct = 0.0
         for s in range(1, nz):
-            u_top = float(ops.nodeDisp(node_lookup[(center_ix, center_iy, s)], dof))
-            u_bot = float(ops.nodeDisp(node_lookup[(center_ix, center_iy, s - 1)], dof))
+            u_top = float(ops.nodeDisp(node_lookup[(master_ix, master_iy, s)], dof))
+            u_bot = float(ops.nodeDisp(node_lookup[(master_ix, master_iy, s - 1)], dof))
             s_drift = abs(u_top - u_bot) / building_spec.story_heights[s - 1] * 100.0
             if s_drift > max_story_drift_pct:
                 max_story_drift_pct = s_drift

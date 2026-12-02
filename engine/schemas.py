@@ -44,6 +44,26 @@ class BuildingSpec(BaseModel):
     rebar_fy_kpa: float = Field(
         ..., gt=50000.0, description="Reinforcing steel yield strength fy (kPa)"
     )
+    cell_mask: list[list[int]] | None = Field(
+        default=None,
+        description="Optional len(y_bays) x len(x_bays) plan occupancy mask (1=active cell, 0=void)",
+    )
+    footprint_shape: str = Field(
+        default="Rect",
+        description="Plan footprint archetype (Rect, L-Shape, U-Shape, T-Shape, Stepped, etc.)",
+    )
+    facade_style: str = Field(
+        default="soft_story_plaza",
+        description="Architectural facade style identifier",
+    )
+    origin_city_building_id: str | None = Field(
+        default=None,
+        description="Optional Tier 1 City Map building identifier",
+    )
+    origin_preset_id: str | None = Field(
+        default=None,
+        description="Optional Tier 1 City Map preset identifier",
+    )
 
 
 class BraceSpec(BaseModel):

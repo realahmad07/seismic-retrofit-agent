@@ -70,6 +70,156 @@ class _MemberRecord:
     axis: str = ""
     bay_index: int = 0
     grid_line: int = 0
+    is_perimeter: bool | None = None
+
+
+def resolve_active_topology(spec: BuildingSpec) -> dict[str, Any]:
+    """Resolve active cells, grid nodes, X/Y bays, and perimeter flags from BuildingSpec.cell_mask."""
+    n_bx = len(spec.x_bays)
+    n_by = len(spec.y_bays)
+
+    if spec.cell_mask is None:
+        active_cells: set[tuple[int, int]] = {
+            (iy, ix) for iy in range(n_by) for ix in range(n_bx)
+        }
+    else:
+        if len(spec.cell_mask) != n_by or any(len(row) != n_bx for row in spec.cell_mask):
+            raise ValueError(
+                f"cell_mask shape must be {n_by}x{n_bx} (len(y_bays) x len(x_bays)), "
+                f"got {len(spec.cell_mask)} rows."
+            )
+        active_cells = {
+            (iy, ix)
+            for iy in range(n_by)
+            for ix in range(n_bx)
+            if int(spec.cell_mask[iy][ix]) != 0
+        }
+        if not active_cells:
+            raise ValueError("cell_mask must contain at least one active cell (1).")
+
+    active_grid_nodes: set[tuple[int, int]] = set()
+    for iy, ix in active_cells:
+        active_grid_nodes.add((ix, iy))
+        active_grid_nodes.add((ix + 1, iy))
+        active_grid_nodes.add((ix + 1, iy + 1))
+        active_grid_nodes.add((ix, iy + 1))
+
+    active_x_bays: dict[tuple[int, int], bool] = {}
+    for iy in range(n_by + 1):
+        for ix in range(n_bx):
+            below = (iy - 1, ix) in active_cells
+            above = (iy, ix) in active_cells
+            if below or above:
+                active_x_bays[(iy, ix)] = below != above
+
+    active_y_bays: dict[tuple[int, int], bool] = {}
+    for ix in range(n_bx + 1):
+        for iy in range(n_by):
+            left = (iy, ix - 1) in active_cells
+            right = (iy, ix) in active_cells
+            if left or right:
+                active_y_bays[(ix, iy)] = left != right
+
+    return {
+        "active_cells": active_cells,
+        "active_grid_nodes": active_grid_nodes,
+        "active_x_bays": active_x_bays,
+        "active_y_bays": active_y_bays,
+    }
+
+
+def _validate_bay_bounds(
+    building: BuildingSpec,
+    story: int,
+    axis: Literal["X", "Y"],
+    bay_index: int,
+    grid_line: int,
+) -> None:
+    """Validate that story, bay_index, and grid_line fall within the BuildingSpec grid."""
+    n_stories = len(building.story_heights)
+    if story < 1 or story > n_stories:
+        raise ValueError(f"Story {story} out of range 1..{n_stories}")
+
+    if axis == "X":
+        if bay_index < 0 or bay_index >= len(building.x_bays):
+            raise ValueError(
+                f"X bay_index {bay_index} out of range 0..{len(building.x_bays) - 1}"
+            )
+        if grid_line < 0 or grid_line > len(building.y_bays):
+            raise ValueError(
+                f"Y grid_line {grid_line} out of range 0..{len(building.y_bays)}"
+            )
+    else:
+        if bay_index < 0 or bay_index >= len(building.y_bays):
+            raise ValueError(
+                f"Y bay_index {bay_index} out of range 0..{len(building.y_bays) - 1}"
+            )
+        if grid_line < 0 or grid_line > len(building.x_bays):
+            raise ValueError(
+                f"X grid_line {grid_line} out of range 0..{len(building.x_bays)}"
+            )
+
+
+def _is_active_bay(
+    topo: dict[str, Any],
+    axis: Literal["X", "Y"],
+    bay_index: int,
+    grid_line: int,
+) -> bool:
+    """Return True if the specified X or Y bay is active in the resolved topology."""
+    if axis == "X":
+        return (grid_line, bay_index) in topo["active_x_bays"]
+    return (grid_line, bay_index) in topo["active_y_bays"]
+
+
+def _nearest_active_master_node(
+    active_grid_nodes: set[tuple[int, int]],
+    xs: Sequence[float],
+    ys: Sequence[float],
+) -> tuple[int, int]:
+    """Select the active grid node (ix, iy) closest to the active footprint's plan center."""
+    active_xs = [xs[ix] for ix, _ in active_grid_nodes]
+    active_ys = [ys[iy] for _, iy in active_grid_nodes]
+    plan_cx = 0.5 * (min(active_xs) + max(active_xs))
+    plan_cy = 0.5 * (min(active_ys) + max(active_ys))
+    return min(
+        active_grid_nodes,
+        key=lambda pt: (
+            (xs[pt[0]] - plan_cx) ** 2 + (ys[pt[1]] - plan_cy) ** 2,
+            pt[1],
+            pt[0],
+        ),
+    )
+
+
+def _active_corner_grid(
+    active_grid_nodes: set[tuple[int, int]],
+    xs: Sequence[float],
+    ys: Sequence[float],
+) -> list[tuple[int, int]]:
+    """Return extremal convex-hull active (ix, iy) grid nodes for drift and torsion tracking."""
+    pts = sorted(active_grid_nodes, key=lambda pt: (xs[pt[0]], ys[pt[1]]))
+    if len(pts) <= 2:
+        return pts
+
+    def _cross(o: tuple[int, int], a: tuple[int, int], b: tuple[int, int]) -> float:
+        return (xs[a[0]] - xs[o[0]]) * (ys[b[1]] - ys[o[1]]) - (
+            ys[a[1]] - ys[o[1]]
+        ) * (xs[b[0]] - xs[o[0]])
+
+    lower: list[tuple[int, int]] = []
+    for p in pts:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 1e-9:
+            lower.pop()
+        lower.append(p)
+
+    upper: list[tuple[int, int]] = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 1e-9:
+            upper.pop()
+        upper.append(p)
+
+    return sorted(set(lower[:-1] + upper[:-1]))
 
 
 def _rect_torsion_j(b: float, h: float) -> float:
@@ -132,22 +282,12 @@ def _bay_corner_nodes(
     node_lookup: dict[tuple[int, int, int], int],
 ) -> tuple[int, int, int, int]:
     """Resolve (bot_left, bot_right, top_left, top_right) node tags for a bay on a story."""
-    n_stories = len(building.story_heights)
-    if story < 1 or story > n_stories:
-        raise ValueError(f"Story {story} out of range 1..{n_stories}")
+    _validate_bay_bounds(building, story, axis, bay_index, grid_line)
 
     s_bot = story - 1
     s_top = story
 
     if axis == "X":
-        if bay_index >= len(building.x_bays):
-            raise ValueError(
-                f"X bay_index {bay_index} out of range 0..{len(building.x_bays) - 1}"
-            )
-        if grid_line > len(building.y_bays):
-            raise ValueError(
-                f"Y grid_line {grid_line} out of range 0..{len(building.y_bays)}"
-            )
         ix, iy = bay_index, grid_line
         return (
             node_lookup[(ix, iy, s_bot)],
@@ -156,14 +296,6 @@ def _bay_corner_nodes(
             node_lookup[(ix + 1, iy, s_top)],
         )
 
-    if bay_index >= len(building.y_bays):
-        raise ValueError(
-            f"Y bay_index {bay_index} out of range 0..{len(building.y_bays) - 1}"
-        )
-    if grid_line > len(building.x_bays):
-        raise ValueError(
-            f"X grid_line {grid_line} out of range 0..{len(building.x_bays)}"
-        )
     ix, iy = grid_line, bay_index
     return (
         node_lookup[(ix, iy, s_bot)],
@@ -180,21 +312,33 @@ def add_steel_braces(
     midspan_nodes: dict[tuple[str, int, int, int], int] | None = None,
     start_ele_tag: int = 10000,
     brace_mat_tag: int = 9000,
+    topology: dict[str, Any] | None = None,
 ) -> tuple[list[_MemberRecord], float, float]:
     """Add corotTruss Steel02 braces to the active OpenSees domain and compute mass & cost."""
     if not braces:
         return [], 0.0, 0.0
 
-    ops.uniaxialMaterial(
-        "Steel02", brace_mat_tag, BRACE_FY_KPA, BRACE_E_KPA, 0.01, 18.0, 0.925, 0.15
-    )
+    topo = topology if topology is not None else resolve_active_topology(building)
     eps_y_brace = BRACE_FY_KPA / BRACE_E_KPA
+    mat_created = False
 
     records: list[_MemberRecord] = []
     total_mass_kg = 0.0
     ele_tag = start_ele_tag
 
     for b_idx, brace in enumerate(braces):
+        _validate_bay_bounds(
+            building, brace.story, brace.axis, brace.bay_index, brace.grid_line
+        )
+        if not _is_active_bay(topo, brace.axis, brace.bay_index, brace.grid_line):
+            continue
+
+        if not mat_created:
+            ops.uniaxialMaterial(
+                "Steel02", brace_mat_tag, BRACE_FY_KPA, BRACE_E_KPA, 0.01, 18.0, 0.925, 0.15
+            )
+            mat_created = True
+
         bl, br, tl, tr = _bay_corner_nodes(
             building,
             brace.story,
@@ -262,17 +406,25 @@ def add_viscous_dampers(
     midspan_nodes: dict[tuple[str, int, int, int], int] | None = None,
     start_ele_tag: int = 20000,
     start_mat_tag: int = 9500,
+    topology: dict[str, Any] | None = None,
 ) -> tuple[list[_MemberRecord], int, float, float]:
     """Add ViscousDamper (Maxwell) truss elements and return (records, unit_count, cost_usd, carbon_kg)."""
     if not dampers:
         return [], 0, 0.0, 0.0
 
+    topo = topology if topology is not None else resolve_active_topology(building)
     records: list[_MemberRecord] = []
     ele_tag = start_ele_tag
     mat_tag = start_mat_tag
     unit_count = 0
 
     for d_idx, damper in enumerate(dampers):
+        _validate_bay_bounds(
+            building, damper.story, damper.axis, damper.bay_index, damper.grid_line
+        )
+        if not _is_active_bay(topo, damper.axis, damper.bay_index, damper.grid_line):
+            continue
+
         bl, br, tl, tr = _bay_corner_nodes(
             building,
             damper.story,
@@ -534,7 +686,14 @@ def run_simulation(
     n_stories = len(building.story_heights)
     total_height = sum(building.story_heights)
 
-    # Create primary structural grid nodes
+    topo = resolve_active_topology(building)
+    active_cells: set[tuple[int, int]] = topo["active_cells"]
+    active_grid_nodes: set[tuple[int, int]] = topo["active_grid_nodes"]
+    active_x_bays: dict[tuple[int, int], bool] = topo["active_x_bays"]
+    active_y_bays: dict[tuple[int, int], bool] = topo["active_y_bays"]
+    ordered_active_nodes = sorted(active_grid_nodes, key=lambda pt: (pt[1], pt[0]))
+
+    # Create primary structural grid nodes (strictly on active_grid_nodes)
     node_lookup: dict[tuple[int, int, int], int] = {}
     foundation_nodes: dict[tuple[int, int], int] = {}
     base_node_tags: list[int] = []
@@ -543,77 +702,61 @@ def run_simulation(
 
     node_tag = 1
     if is_isolated:
-        for iy, y in enumerate(ys):
-            for ix, x in enumerate(xs):
-                ops.node(node_tag, x, y, 0.0)
-                ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
-                foundation_nodes[(ix, iy)] = node_tag
-                base_node_tags.append(node_tag)
-                static_nodes.append(
-                    {
-                        "id": f"n{node_tag}",
-                        "x": round(float(x), 4),
-                        "y": round(float(y), 4),
-                        "z": 0.0,
-                        "story": 0,
-                    }
-                )
-                node_tag += 1
+        for ix, iy in ordered_active_nodes:
+            x, y = xs[ix], ys[iy]
+            ops.node(node_tag, x, y, 0.0)
+            ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+            foundation_nodes[(ix, iy)] = node_tag
+            base_node_tags.append(node_tag)
+            static_nodes.append(
+                {
+                    "id": f"n{node_tag}",
+                    "x": round(float(x), 4),
+                    "y": round(float(y), 4),
+                    "z": 0.0,
+                    "story": 0,
+                }
+            )
+            node_tag += 1
 
     for iz, z in enumerate(zs):
-        for iy, y in enumerate(ys):
-            for ix, x in enumerate(xs):
-                ops.node(node_tag, x, y, z)
-                node_lookup[(ix, iy, iz)] = node_tag
-                story_nodes[iz].append(node_tag)
-                static_nodes.append(
-                    {
-                        "id": f"n{node_tag}",
-                        "x": round(float(x), 4),
-                        "y": round(float(y), 4),
-                        "z": round(float(z), 4),
-                        "story": iz,
-                    }
-                )
-                if iz == 0 and not is_isolated:
-                    ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
-                    base_node_tags.append(node_tag)
-                elif iz == 0 and is_isolated:
-                    m_iso = 0.25 * building.floor_mass_per_node_t
-                    ops.mass(node_tag, m_iso, m_iso, m_iso * 1e-3, 1e-6, 1e-6, 1e-6)
-                else:
-                    m = building.floor_mass_per_node_t
-                    ops.mass(node_tag, m, m, m * 1e-3, 1e-6, 1e-6, 1e-6)
-                node_tag += 1
+        for ix, iy in ordered_active_nodes:
+            x, y = xs[ix], ys[iy]
+            ops.node(node_tag, x, y, z)
+            node_lookup[(ix, iy, iz)] = node_tag
+            story_nodes[iz].append(node_tag)
+            static_nodes.append(
+                {
+                    "id": f"n{node_tag}",
+                    "x": round(float(x), 4),
+                    "y": round(float(y), 4),
+                    "z": round(float(z), 4),
+                    "story": iz,
+                }
+            )
+            if iz == 0 and not is_isolated:
+                ops.fix(node_tag, 1, 1, 1, 1, 1, 1)
+                base_node_tags.append(node_tag)
+            elif iz == 0 and is_isolated:
+                m_iso = 0.25 * building.floor_mass_per_node_t
+                ops.mass(node_tag, m_iso, m_iso, m_iso * 1e-3, 1e-6, 1e-6, 1e-6)
+            else:
+                m = building.floor_mass_per_node_t
+                ops.mass(node_tag, m, m, m * 1e-3, 1e-6, 1e-6, 1e-6)
+            node_tag += 1
 
-    # Prepare midspan nodes if any CHEVRON braces or dampers require splitting a top beam
+    # Prepare midspan nodes if any CHEVRON braces or dampers require splitting an active top beam
     midspan_nodes: dict[tuple[str, int, int, int], int] = {}
     chevron_items: list[tuple[Literal["X", "Y"], int, int, int]] = []
-    for brace in braces_list:
-        if brace.pattern == "CHEVRON":
-            _bay_corner_nodes(
-                building,
-                brace.story,
-                brace.axis,
-                brace.bay_index,
-                brace.grid_line,
-                node_lookup,
+    for item in (*braces_list, *dampers_list):
+        if item.pattern == "CHEVRON":
+            _validate_bay_bounds(
+                building, item.story, item.axis, item.bay_index, item.grid_line
             )
+            if not _is_active_bay(topo, item.axis, item.bay_index, item.grid_line):
+                continue
             chevron_items.append(
-                (brace.axis, brace.story, brace.bay_index, brace.grid_line)
-            )
-    for damper in dampers_list:
-        if damper.pattern == "CHEVRON":
-            _bay_corner_nodes(
-                building,
-                damper.story,
-                damper.axis,
-                damper.bay_index,
-                damper.grid_line,
-                node_lookup,
-            )
-            chevron_items.append(
-                (damper.axis, damper.story, damper.bay_index, damper.grid_line)
+                (item.axis, item.story, item.bay_index, item.grid_line)
             )
 
     for axis_c, story_c, bay_c, grid_c in chevron_items:
@@ -642,11 +785,10 @@ def run_simulation(
         node_tag += 1
 
     # Rigid floor diaphragm coupling at each upper story (and isolator-top mat if isolated)
-    center_ix = (nx - 1) // 2
-    center_iy = (ny - 1) // 2
+    master_ix, master_iy = _nearest_active_master_node(active_grid_nodes, xs, ys)
     diaphragm_start = 0 if is_isolated else 1
     for s in range(diaphragm_start, nz):
-        master_tag = node_lookup[(center_ix, center_iy, s)]
+        master_tag = node_lookup[(master_ix, master_iy, s)]
         slaves = [t for t in story_nodes[s] if t != master_tag]
         if slaves:
             ops.rigidDiaphragm(3, master_tag, *slaves)
@@ -751,7 +893,7 @@ def run_simulation(
 
         h_j = building.story_heights[story_j - 1]
         added_area = (col_j_size**2) - (building.col_size_m**2)
-        jacket_concrete_m3 += added_area * h_j * (nx * ny)
+        jacket_concrete_m3 += added_area * h_j * len(active_grid_nodes)
 
         next_mat_tag += 1
         next_sec_tag += 1
@@ -783,66 +925,93 @@ def run_simulation(
             phi_y_c = phi_y_col_base
             sec_lbl = f"RC {int(round(col_dim * 1000))}x{int(round(col_dim * 1000))}mm"
 
-        for iy in range(ny):
-            for ix in range(nx):
-                ni = node_lookup[(ix, iy, s - 1)]
-                nj = node_lookup[(ix, iy, s)]
-                ops.element("dispBeamColumn", ele_tag, ni, nj, 1, int_tag)
+        for ix, iy in ordered_active_nodes:
+            ni = node_lookup[(ix, iy, s - 1)]
+            nj = node_lookup[(ix, iy, s)]
+            ops.element("dispBeamColumn", ele_tag, ni, nj, 1, int_tag)
+            members.append(
+                _MemberRecord(
+                    elem_id=f"col_s{s}_x{ix}_y{iy}",
+                    ele_tag=ele_tag,
+                    i_id=f"n{ni}",
+                    j_id=f"n{nj}",
+                    kind="column",
+                    story=s,
+                    section_label=sec_lbl,
+                    section_w_m=round(col_dim, 4),
+                    section_h_m=round(col_dim, 4),
+                    jacketed=is_jacketed,
+                    phi_y_z=phi_y_c,
+                    phi_y_y=phi_y_c,
+                )
+            )
+            ele_tag += 1
+
+    beam_lbl = f"RC Beam {int(round(building.beam_w_m * 1000))}x{int(round(building.beam_h_m * 1000))}mm"
+
+    # Beams along X (strictly on active_x_bays)
+    for s in range(1, nz):
+        for (iy, ix), is_perim in sorted(active_x_bays.items()):
+            ni = node_lookup[(ix, iy, s)]
+            nj = node_lookup[(ix + 1, iy, s)]
+            key = ("X", s, ix, iy)
+            if key in midspan_nodes:
+                n_mid = midspan_nodes[key]
+                for part, (a, b) in enumerate(((ni, n_mid), (n_mid, nj))):
+                    ops.element("dispBeamColumn", ele_tag, a, b, 2, 3)
+                    members.append(
+                        _MemberRecord(
+                            elem_id=f"beamX_s{s}_b{ix}_y{iy}_p{part}",
+                            ele_tag=ele_tag,
+                            i_id=f"n{a}",
+                            j_id=f"n{b}",
+                            kind="beam",
+                            story=s,
+                            section_label=beam_lbl,
+                            section_w_m=building.beam_w_m,
+                            section_h_m=building.beam_h_m,
+                            phi_y_z=phi_y_beam_weak,
+                            phi_y_y=phi_y_beam_strong,
+                            is_perimeter=is_perim,
+                        )
+                    )
+                    ele_tag += 1
+            else:
+                ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
                 members.append(
                     _MemberRecord(
-                        elem_id=f"col_s{s}_x{ix}_y{iy}",
+                        elem_id=f"beamX_s{s}_b{ix}_y{iy}",
                         ele_tag=ele_tag,
                         i_id=f"n{ni}",
                         j_id=f"n{nj}",
-                        kind="column",
+                        kind="beam",
                         story=s,
-                        section_label=sec_lbl,
-                        section_w_m=round(col_dim, 4),
-                        section_h_m=round(col_dim, 4),
-                        jacketed=is_jacketed,
-                        phi_y_z=phi_y_c,
-                        phi_y_y=phi_y_c,
+                        section_label=beam_lbl,
+                        section_w_m=building.beam_w_m,
+                        section_h_m=building.beam_h_m,
+                        phi_y_z=phi_y_beam_weak,
+                        phi_y_y=phi_y_beam_strong,
+                        is_perimeter=is_perim,
                     )
                 )
                 ele_tag += 1
 
-    beam_lbl = f"RC Beam {int(round(building.beam_w_m * 1000))}x{int(round(building.beam_h_m * 1000))}mm"
-
-    # Beams along X
+    # Beams along Y (strictly on active_y_bays)
     for s in range(1, nz):
-        for iy in range(ny):
-            for ix in range(nx - 1):
-                ni = node_lookup[(ix, iy, s)]
-                nj = node_lookup[(ix + 1, iy, s)]
-                key = ("X", s, ix, iy)
-                if key in midspan_nodes:
-                    n_mid = midspan_nodes[key]
-                    for part, (a, b) in enumerate(((ni, n_mid), (n_mid, nj))):
-                        ops.element("dispBeamColumn", ele_tag, a, b, 2, 3)
-                        members.append(
-                            _MemberRecord(
-                                elem_id=f"beamX_s{s}_b{ix}_y{iy}_p{part}",
-                                ele_tag=ele_tag,
-                                i_id=f"n{a}",
-                                j_id=f"n{b}",
-                                kind="beam",
-                                story=s,
-                                section_label=beam_lbl,
-                                section_w_m=building.beam_w_m,
-                                section_h_m=building.beam_h_m,
-                                phi_y_z=phi_y_beam_weak,
-                                phi_y_y=phi_y_beam_strong,
-                            )
-                        )
-                        ele_tag += 1
-                else:
-                    ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
+        for (ix, iy), is_perim in sorted(active_y_bays.items()):
+            ni = node_lookup[(ix, iy, s)]
+            nj = node_lookup[(ix, iy + 1, s)]
+            key = ("Y", s, iy, ix)
+            if key in midspan_nodes:
+                n_mid = midspan_nodes[key]
+                for part, (a, b) in enumerate(((ni, n_mid), (n_mid, nj))):
+                    ops.element("dispBeamColumn", ele_tag, a, b, 2, 3)
                     members.append(
                         _MemberRecord(
-                            elem_id=f"beamX_s{s}_b{ix}_y{iy}",
+                            elem_id=f"beamY_s{s}_b{iy}_x{ix}_p{part}",
                             ele_tag=ele_tag,
-                            i_id=f"n{ni}",
-                            j_id=f"n{nj}",
+                            i_id=f"n{a}",
+                            j_id=f"n{b}",
                             kind="beam",
                             story=s,
                             section_label=beam_lbl,
@@ -850,55 +1019,29 @@ def run_simulation(
                             section_h_m=building.beam_h_m,
                             phi_y_z=phi_y_beam_weak,
                             phi_y_y=phi_y_beam_strong,
+                            is_perimeter=is_perim,
                         )
                     )
                     ele_tag += 1
-
-    # Beams along Y
-    for s in range(1, nz):
-        for ix in range(nx):
-            for iy in range(ny - 1):
-                ni = node_lookup[(ix, iy, s)]
-                nj = node_lookup[(ix, iy + 1, s)]
-                key = ("Y", s, iy, ix)
-                if key in midspan_nodes:
-                    n_mid = midspan_nodes[key]
-                    for part, (a, b) in enumerate(((ni, n_mid), (n_mid, nj))):
-                        ops.element("dispBeamColumn", ele_tag, a, b, 2, 3)
-                        members.append(
-                            _MemberRecord(
-                                elem_id=f"beamY_s{s}_b{iy}_x{ix}_p{part}",
-                                ele_tag=ele_tag,
-                                i_id=f"n{a}",
-                                j_id=f"n{b}",
-                                kind="beam",
-                                story=s,
-                                section_label=beam_lbl,
-                                section_w_m=building.beam_w_m,
-                                section_h_m=building.beam_h_m,
-                                phi_y_z=phi_y_beam_weak,
-                                phi_y_y=phi_y_beam_strong,
-                            )
-                        )
-                        ele_tag += 1
-                else:
-                    ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
-                    members.append(
-                        _MemberRecord(
-                            elem_id=f"beamY_s{s}_b{iy}_x{ix}",
-                            ele_tag=ele_tag,
-                            i_id=f"n{ni}",
-                            j_id=f"n{nj}",
-                            kind="beam",
-                            story=s,
-                            section_label=beam_lbl,
-                            section_w_m=building.beam_w_m,
-                            section_h_m=building.beam_h_m,
-                            phi_y_z=phi_y_beam_weak,
-                            phi_y_y=phi_y_beam_strong,
-                        )
+            else:
+                ops.element("dispBeamColumn", ele_tag, ni, nj, 2, 3)
+                members.append(
+                    _MemberRecord(
+                        elem_id=f"beamY_s{s}_b{iy}_x{ix}",
+                        ele_tag=ele_tag,
+                        i_id=f"n{ni}",
+                        j_id=f"n{nj}",
+                        kind="beam",
+                        story=s,
+                        section_label=beam_lbl,
+                        section_w_m=building.beam_w_m,
+                        section_h_m=building.beam_h_m,
+                        phi_y_z=phi_y_beam_weak,
+                        phi_y_y=phi_y_beam_strong,
+                        is_perimeter=is_perim,
                     )
-                    ele_tag += 1
+                )
+                ele_tag += 1
 
     # Steel concentric braces
     brace_records, steel_mass_kg, steel_cost_usd = add_steel_braces(
@@ -908,6 +1051,7 @@ def run_simulation(
         midspan_nodes=midspan_nodes,
         start_ele_tag=ele_tag + 100,
         brace_mat_tag=9000,
+        topology=topo,
     )
     members.extend(brace_records)
 
@@ -920,6 +1064,7 @@ def run_simulation(
             midspan_nodes=midspan_nodes,
             start_ele_tag=ele_tag + 1000,
             start_mat_tag=9500,
+            topology=topo,
         )
     )
     members.extend(damper_records)
@@ -929,21 +1074,19 @@ def run_simulation(
     isolator_carbon_kg = 0.0
     if is_isolated and active_isolation is not None:
         iso_ele_tag = ele_tag + 2000
-        # Rigid base-mat tie beams between isolator-top nodes (iz = 0)
-        for iy in range(ny):
-            for ix in range(nx - 1):
-                ni = node_lookup[(ix, iy, 0)]
-                nj = node_lookup[(ix + 1, iy, 0)]
-                ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
-                iso_ele_tag += 1
-        for iy in range(ny - 1):
-            for ix in range(nx):
-                ni = node_lookup[(ix, iy, 0)]
-                nj = node_lookup[(ix, iy + 1, 0)]
-                ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
-                iso_ele_tag += 1
+        # Rigid base-mat tie beams between isolator-top nodes (iz = 0) along active bays
+        for iy, ix in sorted(active_x_bays):
+            ni = node_lookup[(ix, iy, 0)]
+            nj = node_lookup[(ix + 1, iy, 0)]
+            ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
+            iso_ele_tag += 1
+        for ix, iy in sorted(active_y_bays):
+            ni = node_lookup[(ix, iy, 0)]
+            nj = node_lookup[(ix, iy + 1, 0)]
+            ops.element("elasticBeamColumn", iso_ele_tag, ni, nj, 1.0, 2.0e8, 8.0e7, 0.05, 0.05, 0.05, 2)
+            iso_ele_tag += 1
 
-        n_grid = nx * ny
+        n_grid = len(active_grid_nodes)
         m_total = n_stories * n_grid * building.floor_mass_per_node_t
         w_total = m_total * 9.81
         k_d_total = m_total * ((2.0 * math.pi / active_isolation.target_period_s) ** 2)
@@ -958,50 +1101,49 @@ def run_simulation(
         ops.uniaxialMaterial("Elastic", 9802, 1.0e6)
 
         iso_label = f"LRB Isolator (T={active_isolation.target_period_s:.1f}s, Qd={q_d:.0f}kN)"
-        for iy in range(ny):
-            for ix in range(nx):
-                base_tag = foundation_nodes[(ix, iy)]
-                iso_top_tag = node_lookup[(ix, iy, 0)]
-                ops.element(
-                    "twoNodeLink",
-                    iso_ele_tag,
-                    base_tag,
-                    iso_top_tag,
-                    "-mat",
-                    9800,
-                    9801,
-                    9801,
-                    9802,
-                    9802,
-                    9802,
-                    "-dir",
-                    1,
-                    2,
-                    3,
-                    4,
-                    5,
-                    6,
-                    "-orient",
-                    0,
-                    0,
-                    1,
-                    1,
-                    0,
-                    0,
+        for ix, iy in ordered_active_nodes:
+            base_tag = foundation_nodes[(ix, iy)]
+            iso_top_tag = node_lookup[(ix, iy, 0)]
+            ops.element(
+                "twoNodeLink",
+                iso_ele_tag,
+                base_tag,
+                iso_top_tag,
+                "-mat",
+                9800,
+                9801,
+                9801,
+                9802,
+                9802,
+                9802,
+                "-dir",
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                "-orient",
+                0,
+                0,
+                1,
+                1,
+                0,
+                0,
+            )
+            members.append(
+                _MemberRecord(
+                    elem_id=f"iso_{ix}_{iy}",
+                    ele_tag=iso_ele_tag,
+                    i_id=f"n{base_tag}",
+                    j_id=f"n{iso_top_tag}",
+                    kind="isolator",
+                    story=0,
+                    section_label=iso_label,
                 )
-                members.append(
-                    _MemberRecord(
-                        elem_id=f"iso_{ix}_{iy}",
-                        ele_tag=iso_ele_tag,
-                        i_id=f"n{base_tag}",
-                        j_id=f"n{iso_top_tag}",
-                        kind="isolator",
-                        story=0,
-                        section_label=iso_label,
-                    )
-                )
-                iso_ele_tag += 1
-                isolator_count += 1
+            )
+            iso_ele_tag += 1
+            isolator_count += 1
 
         isolator_cost_usd = isolator_count * ISOLATOR_COST_USD_PER_UNIT
         isolator_carbon_kg = isolator_count * ISOLATOR_CARBON_KG_PER_UNIT
@@ -1064,36 +1206,38 @@ def run_simulation(
             iz_bot = story_num - 1
             iz_top = story_num
             h_st = building.story_heights[story_num - 1]
-            # Perimeter X-axis bays (grid_line = 0 and ny - 1)
-            for g_y in sorted({0, ny - 1}):
-                for bx in range(nx - 1):
-                    _add_infill_bay(
-                        story_num,
-                        "X",
-                        bx,
-                        g_y,
-                        node_lookup[(bx, g_y, iz_bot)],
-                        node_lookup[(bx + 1, g_y, iz_bot)],
-                        node_lookup[(bx + 1, g_y, iz_top)],
-                        node_lookup[(bx, g_y, iz_top)],
-                        building.x_bays[bx],
-                        h_st,
-                    )
-            # Perimeter Y-axis bays (grid_line = 0 and nx - 1)
-            for g_x in sorted({0, nx - 1}):
-                for by in range(ny - 1):
-                    _add_infill_bay(
-                        story_num,
-                        "Y",
-                        by,
-                        g_x,
-                        node_lookup[(g_x, by, iz_bot)],
-                        node_lookup[(g_x, by + 1, iz_bot)],
-                        node_lookup[(g_x, by + 1, iz_top)],
-                        node_lookup[(g_x, by, iz_top)],
-                        building.y_bays[by],
-                        h_st,
-                    )
+            # Perimeter X-axis bays (strictly where is_perimeter is True)
+            for (g_y, bx), is_perim in sorted(active_x_bays.items()):
+                if not is_perim:
+                    continue
+                _add_infill_bay(
+                    story_num,
+                    "X",
+                    bx,
+                    g_y,
+                    node_lookup[(bx, g_y, iz_bot)],
+                    node_lookup[(bx + 1, g_y, iz_bot)],
+                    node_lookup[(bx + 1, g_y, iz_top)],
+                    node_lookup[(bx, g_y, iz_top)],
+                    building.x_bays[bx],
+                    h_st,
+                )
+            # Perimeter Y-axis bays (strictly where is_perimeter is True)
+            for (g_x, by), is_perim in sorted(active_y_bays.items()):
+                if not is_perim:
+                    continue
+                _add_infill_bay(
+                    story_num,
+                    "Y",
+                    by,
+                    g_x,
+                    node_lookup[(g_x, by, iz_bot)],
+                    node_lookup[(g_x, by + 1, iz_bot)],
+                    node_lookup[(g_x, by + 1, iz_top)],
+                    node_lookup[(g_x, by, iz_top)],
+                    building.y_bays[by],
+                    h_st,
+                )
 
     # Static gravity analysis
     ops.timeSeries("Constant", 10)
@@ -1240,8 +1384,8 @@ def run_simulation(
     node_coords = {n["id"]: (n["x"], n["y"], n["z"]) for n in static_nodes}
     prev_damper_dl: dict[int, float] = {}
     prev_frame_t = 0.0
-    roof_master_tag = node_lookup[(center_ix, center_iy, n_stories)]
-    corner_grid = sorted({(0, 0), (nx - 1, 0), (0, ny - 1), (nx - 1, ny - 1)})
+    roof_master_tag = node_lookup[(master_ix, master_iy, n_stories)]
+    corner_grid = _active_corner_grid(active_grid_nodes, xs, ys)
     stride = max(1, round((1.0 / 15.0) / dt))
     frames: list[dict[str, Any]] = []
     hysteresis: list[dict[str, Any]] = []
@@ -1548,6 +1692,8 @@ def run_simulation(
             entry["section_h_m"] = m.section_h_m
         if m.spec:
             entry["spec"] = m.spec
+        if m.is_perimeter is not None:
+            entry["is_perimeter"] = m.is_perimeter
         static_members.append(entry)
 
         if yielded and m.kind in ("column", "beam"):
@@ -1604,6 +1750,22 @@ def run_simulation(
 
     phasing_schedule = compute_construction_phasing(building, retrofit_plan)
 
+    active_cells_telemetry = [
+        {
+            "story": s,
+            "ix": ix,
+            "iy": iy,
+            "corners": [
+                f"n{node_lookup[(ix, iy, s)]}",
+                f"n{node_lookup[(ix + 1, iy, s)]}",
+                f"n{node_lookup[(ix + 1, iy + 1, s)]}",
+                f"n{node_lookup[(ix, iy + 1, s)]}",
+            ],
+        }
+        for s in range(1, nz)
+        for iy, ix in sorted(active_cells)
+    ]
+
     return SimulationResult(
         archetype_id=building.id or building.name,
         ground_motion_id=ground_motion.id,
@@ -1656,5 +1818,8 @@ def run_simulation(
             "frames": frames,
             "hysteresis": hysteresis,
             "modes": telemetry_modes,
+            "active_cells": active_cells_telemetry,
+            "footprint_shape": building.footprint_shape,
+            "facade_style": building.facade_style,
         },
     )

@@ -353,6 +353,228 @@ def _poly_pent_corner(
 # ---------------------------------------------------------------------------
 # Building & Urban Preset Construction Helpers
 # ---------------------------------------------------------------------------
+_SHAPE_CELL_MASKS: dict[str, list[list[int]]] = {
+    "L-Shape": [[1, 1, 0], [1, 1, 0], [1, 1, 1]],
+    "U-Shape": [[1, 1, 1], [1, 0, 1], [1, 0, 1]],
+    "T-Shape": [[1, 1, 1], [0, 1, 0], [0, 1, 0]],
+    "Stepped": [[1, 1, 0], [1, 1, 1], [0, 1, 1]],
+    "H-Shape": [[1, 0, 1], [1, 1, 1], [1, 0, 1]],
+    "Rect": [[1, 1], [1, 1]],
+}
+
+
+def _polygon_from_cell_mask(
+    cell_mask: list[list[int]],
+    bay_w: float,
+    bay_d: float,
+    cx: float,
+    cz: float,
+    rot_deg: float = 0.0,
+) -> list[list[float]]:
+    """Trace the exact outer 2D polygon of an occupied cell_mask scaled by (bay_w, bay_d)."""
+    ny = len(cell_mask)
+    nx = len(cell_mask[0]) if ny > 0 else 0
+    active = {
+        (iy, ix)
+        for iy in range(ny)
+        for ix in range(nx)
+        if int(cell_mask[iy][ix]) != 0
+    }
+    if not active:
+        return _transform_poly(
+            [(-bay_w, -bay_d), (bay_w, -bay_d), (bay_w, bay_d), (-bay_w, bay_d)],
+            cx,
+            cz,
+            rot_deg,
+        )
+
+    adj: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for iy, ix in active:
+        edges: list[tuple[tuple[int, int], tuple[int, int]]] = []
+        if (iy - 1, ix) not in active:
+            edges.append(((ix, iy), (ix + 1, iy)))
+        if (iy, ix + 1) not in active:
+            edges.append(((ix + 1, iy), (ix + 1, iy + 1)))
+        if (iy + 1, ix) not in active:
+            edges.append(((ix + 1, iy + 1), (ix, iy + 1)))
+        if (iy, ix - 1) not in active:
+            edges.append(((ix, iy + 1), (ix, iy)))
+        for u, v in edges:
+            adj.setdefault(u, []).append(v)
+
+    start = min(adj.keys(), key=lambda p: (p[1], p[0]))
+    loop: list[tuple[int, int]] = [start]
+    curr = start
+    prev: tuple[int, int] | None = None
+    max_steps = (nx + 1) * (ny + 1) * 4 + 16
+    for _ in range(max_steps):
+        cands = adj.get(curr, [])
+        if not cands:
+            break
+        if len(cands) == 1 or prev is None:
+            nxt = cands[0]
+        else:
+            dx_in, dy_in = curr[0] - prev[0], curr[1] - prev[1]
+            # Prefer clockwise right-turn to keep outer boundary simple at diagonal touches
+            nxt = min(
+                cands,
+                key=lambda p: (
+                    (dx_in * (p[1] - curr[1]) - dy_in * (p[0] - curr[0])) <= 0,
+                    p,
+                ),
+            )
+        adj[curr].remove(nxt)
+        if nxt == start:
+            break
+        loop.append(nxt)
+        prev = curr
+        curr = nxt
+
+    # Remove collinear midpoints along straight grid edges
+    simplified: list[tuple[int, int]] = []
+    n_pts = len(loop)
+    for i in range(n_pts):
+        p0 = loop[(i - 1) % n_pts]
+        p1 = loop[i]
+        p2 = loop[(i + 1) % n_pts]
+        if (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]) != 0:
+            simplified.append(p1)
+
+    pts_src = simplified if len(simplified) >= 3 else loop
+    local_pts = [
+        ((gx - nx * 0.5) * float(bay_w), (gy - ny * 0.5) * float(bay_d))
+        for gx, gy in pts_src
+    ]
+    return _transform_poly(local_pts, cx, cz, rot_deg)
+
+
+def _compute_story_heights(
+    stories: int,
+    facade_style: str,
+    has_open_ground_floor: bool,
+    target_height_m: float | None = None,
+) -> list[float]:
+    """Return exact story_heights list of length `stories` summing exactly to height_m."""
+    n = max(1, int(stories))
+    ground_h = 4.0 if has_open_ground_floor else 3.5
+    upper_h = 3.35 if facade_style in ("modern_glass", "university_campus") else 3.15
+    if target_height_m is None:
+        return [round(ground_h, 2)] + [round(upper_h, 2)] * (n - 1)
+
+    total = round(max(3.0 * n, float(target_height_m)), 2)
+    if n == 1:
+        return [total]
+
+    g_h = round(min(max(ground_h, total / n), total - 2.8 * (n - 1)), 2)
+    u_h = round((total - g_h) / (n - 1), 2)
+    heights = [g_h] + [u_h] * (n - 1)
+    diff = round(total - sum(heights), 2)
+    if abs(diff) > 1e-6:
+        heights[-1] = round(heights[-1] + diff, 2)
+    return heights
+
+
+def _point_in_polygon(px: float, pz: float, poly: list[list[float]]) -> bool:
+    """Ray-casting point-in-polygon test in 2D (x, z)."""
+    inside = False
+    n = len(poly)
+    if n < 3:
+        return False
+    j = n - 1
+    for i in range(n):
+        xi, zi = float(poly[i][0]), float(poly[i][1])
+        xj, zj = float(poly[j][0]), float(poly[j][1])
+        if ((zi > pz) != (zj > pz)) and (
+            px < (xj - xi) * (pz - zi) / ((zj - zi) if abs(zj - zi) > 1e-12 else 1e-12) + xi
+        ):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _infer_footprint_shape(footprint_m: list[list[float]]) -> str:
+    """Infer architectural footprint shape ('Rect', 'L-Shape', 'U-Shape', 'T-Shape', 'Stepped', 'H-Shape')."""
+    if not footprint_m or len(footprint_m) < 5:
+        return "Rect"
+
+    xs = [float(p[0]) for p in footprint_m]
+    zs = [float(p[1]) for p in footprint_m]
+    min_x, max_x = min(xs), max(xs)
+    min_z, max_z = min(zs), max(zs)
+    dx = max_x - min_x
+    dz = max_z - min_z
+    if dx <= 1e-3 or dz <= 1e-3:
+        return "Rect"
+
+    occ = [
+        [
+            1
+            if _point_in_polygon(
+                min_x + ((ix + 0.5) / 3.0) * dx,
+                min_z + ((iy + 0.5) / 3.0) * dz,
+                footprint_m,
+            )
+            else 0
+            for ix in range(3)
+        ]
+        for iy in range(3)
+    ]
+    total = sum(sum(row) for row in occ)
+    if total >= 9 or total == 0:
+        return "Rect"
+
+    if (occ[0][1] == 0 and occ[2][1] == 0) or (occ[1][0] == 0 and occ[1][2] == 0):
+        return "H-Shape"
+
+    if (
+        (occ[2][1] == 0 and occ[2][0] == 1 and occ[2][2] == 1)
+        or (occ[0][1] == 0 and occ[0][0] == 1 and occ[0][2] == 1)
+        or (occ[1][0] == 0 and occ[0][0] == 1 and occ[2][0] == 1)
+        or (occ[1][2] == 0 and occ[0][2] == 1 and occ[2][2] == 1)
+    ):
+        return "U-Shape"
+
+    if (occ[0][0] == 0 and occ[2][2] == 0 and occ[0][2] == 1 and occ[2][0] == 1) or (
+        occ[0][2] == 0 and occ[2][0] == 0 and occ[0][0] == 1 and occ[2][2] == 1
+    ):
+        return "Stepped"
+
+    if (
+        (occ[2][0] == 0 and occ[2][2] == 0 and occ[2][1] == 1)
+        or (occ[0][0] == 0 and occ[0][2] == 0 and occ[0][1] == 1)
+        or (occ[0][0] == 0 and occ[2][0] == 0 and occ[1][0] == 1)
+        or (occ[0][2] == 0 and occ[2][2] == 0 and occ[1][2] == 1)
+    ):
+        return "T-Shape"
+
+    if len(footprint_m) >= 10:
+        return "H-Shape"
+    return "L-Shape"
+
+
+def _estimate_polygon_rotation_rad(footprint_m: list[list[float]]) -> float:
+    """Estimate dominant orientation angle (radians) of a polygon from its longest edge."""
+    if len(footprint_m) < 2:
+        return 0.0
+    best_len = 0.0
+    best_ang = 0.0
+    n = len(footprint_m)
+    for i in range(n):
+        x1, z1 = float(footprint_m[i][0]), float(footprint_m[i][1])
+        x2, z2 = float(footprint_m[(i + 1) % n][0]), float(footprint_m[(i + 1) % n][1])
+        seg_len = math.hypot(x2 - x1, z2 - z1)
+        if seg_len > best_len:
+            best_len = seg_len
+            ang = math.atan2(z2 - z1, x2 - x1)
+            # Fold to [-pi/4, pi/4] relative to cardinal axes
+            while ang > math.pi * 0.25:
+                ang -= math.pi * 0.5
+            while ang < -math.pi * 0.25:
+                ang += math.pi * 0.5
+            best_ang = ang
+    return round(best_ang, 6)
+
+
 def _make_building(
     bid: str,
     name: str,
@@ -366,18 +588,56 @@ def _make_building(
     solar_rooftop: bool = False,
     height_m: float | None = None,
     priority_weight: float | None = None,
+    footprint_shape: str | None = None,
+    preset_id: str | None = None,
+    cell_mask: list[list[int]] | None = None,
+    bay_w: float | None = None,
+    bay_d: float | None = None,
+    story_heights: list[float] | None = None,
+    rotation_rad: float | None = None,
 ) -> dict[str, Any]:
-    """Build a standardized Tier 1 building dictionary from polygon & architectural metadata."""
+    """Build a standardized Tier 1 building dictionary with Single-Source-of-Truth geometry."""
     area_m2 = round(_polygon_area_m2(footprint_m), 1)
     centroid_m = _polygon_centroid_m(footprint_m)
-    ground_h = 4.0 if has_open_ground_floor else 3.5
-    upper_h = 3.35 if facade_style in ("modern_glass", "university_campus") else 3.15
-    computed_h = round(ground_h + max(0, stories - 1) * upper_h, 2)
+
+    if story_heights is not None and len(story_heights) > 0:
+        resolved_story_heights = [round(float(h), 2) for h in story_heights]
+        resolved_stories = len(resolved_story_heights)
+    else:
+        resolved_stories = max(1, int(stories))
+        resolved_story_heights = _compute_story_heights(
+            resolved_stories, facade_style, has_open_ground_floor, height_m
+        )
+    resolved_height = round(sum(resolved_story_heights), 2)
+
+    resolved_shape = footprint_shape or _infer_footprint_shape(footprint_m)
+    if cell_mask is not None:
+        resolved_mask = [[int(v) for v in row] for row in cell_mask]
+    else:
+        canonical = _SHAPE_CELL_MASKS.get(resolved_shape, _SHAPE_CELL_MASKS["Rect"])
+        resolved_mask = [list(row) for row in canonical]
+
+    ny = max(1, len(resolved_mask))
+    nx = max(1, len(resolved_mask[0]) if resolved_mask else 2)
+    if bay_w is not None and bay_d is not None:
+        resolved_bw = round(float(bay_w), 2)
+        resolved_bd = round(float(bay_d), 2)
+    else:
+        xs = [float(p[0]) for p in footprint_m] or [0.0, 12.0]
+        zs = [float(p[1]) for p in footprint_m] or [0.0, 10.0]
+        resolved_bw = round(max(3.5, (max(xs) - min(xs)) / nx), 2)
+        resolved_bd = round(max(3.5, (max(zs) - min(zs)) / ny), 2)
+
+    resolved_rot = (
+        round(float(rotation_rad), 6)
+        if rotation_rad is not None
+        else _estimate_polygon_rotation_rad(footprint_m)
+    )
 
     if priority_weight is None:
-        if "clinic" in category.lower() or "hospital" in category.lower():
+        if "clinic" in category.lower() or "hospital" in category.lower() or "medical" in category.lower():
             priority_weight = 1.75
-        elif "school" in category.lower() or "university" in category.lower() or "library" in category.lower():
+        elif "school" in category.lower() or "university" in category.lower() or "library" in category.lower() or "aerospace" in category.lower():
             priority_weight = 1.60
         elif "auditorium" in category.lower() or "mosque" in category.lower() or landmark:
             priority_weight = 1.50
@@ -390,12 +650,19 @@ def _make_building(
         "id": bid,
         "name": name,
         "category": category,
-        "stories": int(stories),
-        "height_m": round(float(height_m), 2) if height_m is not None else computed_h,
+        "stories": int(resolved_stories),
+        "story_heights": resolved_story_heights,
+        "height_m": resolved_height,
         "occupants": int(occupants),
         "has_open_ground_floor": bool(has_open_ground_floor),
         "soft_story": bool(has_open_ground_floor),
         "facade_style": facade_style,
+        "footprint_shape": resolved_shape,
+        "cell_mask": resolved_mask,
+        "bay_w": resolved_bw,
+        "bay_d": resolved_bd,
+        "rotation_rad": resolved_rot,
+        "preset_id": preset_id,
         "landmark": bool(landmark),
         "solar_rooftop": bool(solar_rooftop),
         "footprint_m": footprint_m,
@@ -405,231 +672,655 @@ def _make_building(
     }
 
 
+def _make_grid_building(
+    bid: str,
+    name: str,
+    category: str,
+    stories: int,
+    cx: float,
+    cz: float,
+    w: float,
+    d: float,
+    footprint_shape: str,
+    facade_style: FacadeStyle,
+    occupants: int,
+    has_open_ground_floor: bool = False,
+    landmark: bool = False,
+    solar_rooftop: bool = False,
+    height_m: float | None = None,
+    priority_weight: float | None = None,
+    rot_deg: float = 0.0,
+    preset_id: str | None = None,
+) -> dict[str, Any]:
+    """Construct a Single-Source-of-Truth building whose footprint_m matches cell_mask * (bay_w, bay_d)."""
+    shape_key = footprint_shape if footprint_shape in _SHAPE_CELL_MASKS else "Rect"
+    mask = [list(row) for row in _SHAPE_CELL_MASKS[shape_key]]
+    ny = len(mask)
+    nx = len(mask[0])
+    bay_w = round(max(3.5, float(w) / nx), 2)
+    bay_d = round(max(3.5, float(d) / ny), 2)
+    footprint_m = _polygon_from_cell_mask(mask, bay_w, bay_d, cx, cz, rot_deg=rot_deg)
+    return _make_building(
+        bid=bid,
+        name=name,
+        category=category,
+        stories=stories,
+        footprint_m=footprint_m,
+        occupants=occupants,
+        facade_style=facade_style,
+        has_open_ground_floor=has_open_ground_floor,
+        landmark=landmark,
+        solar_rooftop=solar_rooftop,
+        height_m=height_m,
+        priority_weight=priority_weight,
+        footprint_shape=shape_key,
+        preset_id=preset_id,
+        cell_mask=mask,
+        bay_w=bay_w,
+        bay_d=bay_d,
+        rotation_rad=math.radians(rot_deg),
+    )
+
+
 def _populate_neighborhood_ring(
     prefix: str,
     slots: list[tuple[float, float, float, float, float, str]],
     templates: list[tuple[str, str, int, FacadeStyle, bool, bool, int]],
     existing_count: int,
 ) -> list[dict[str, Any]]:
-    """Fill non-overlapping urban block slots with varied non-box buildings."""
+    """Fill non-overlapping urban block slots with varied cell-mask-matched buildings."""
     out: list[dict[str, Any]] = []
-    shape_fns = [
-        _poly_l_shape,
-        _poly_notched,
-        _poly_chamfer_rect,
-        _poly_stepped,
-        _poly_pent_corner,
-        _poly_t_shape,
-    ]
+    shape_cycle = ["L-Shape", "U-Shape", "Rect", "Stepped", "T-Shape", "H-Shape"]
     for idx, (cx, cz, w, d, rot_deg, suffix) in enumerate(slots):
         tpl = templates[idx % len(templates)]
         name_fmt, category, stories, style, soft, solar, occ_base = tpl
-        fn = shape_fns[(idx + existing_count) % len(shape_fns)]
-        poly = fn(cx, cz, w, d, rot_deg=rot_deg)
-        area = _polygon_area_m2(poly)
-        occ = max(24, int(round(occ_base + (area / 220.0) * stories * 9.0)))
-        out.append(
-            _make_building(
-                bid=f"{prefix}_blk_{idx + 1:02d}",
-                name=name_fmt.format(num=idx + 1, suffix=suffix),
-                category=category,
-                stories=stories,
-                footprint_m=poly,
-                occupants=occ,
-                facade_style=style,
-                has_open_ground_floor=soft,
-                landmark=False,
-                solar_rooftop=solar,
-            )
+        shape_name = shape_cycle[(idx + existing_count) % len(shape_cycle)]
+        bldg = _make_grid_building(
+            bid=f"{prefix}_blk_{idx + 1:02d}",
+            name=name_fmt.format(num=idx + 1, suffix=suffix),
+            category=category,
+            stories=stories,
+            cx=cx,
+            cz=cz,
+            w=w,
+            d=d,
+            footprint_shape=shape_name,
+            facade_style=style,
+            occupants=max(24, int(occ_base)),
+            has_open_ground_floor=soft,
+            landmark=False,
+            solar_rooftop=solar,
+            rot_deg=rot_deg,
         )
+        bldg["occupants"] = max(24, int(round(occ_base + (bldg["area_m2"] / 220.0) * stories * 9.0)))
+        out.append(bldg)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Automated Zero-Overlap & Non-Clipping Geometry Audit
+# ---------------------------------------------------------------------------
+def _poly_bbox(poly: list[list[float]]) -> tuple[float, float, float, float]:
+    xs = [float(p[0]) for p in poly]
+    zs = [float(p[1]) for p in poly]
+    return min(xs), max(xs), min(zs), max(zs)
+
+
+def _on_segment(p: list[float], q: list[float], r: list[float]) -> bool:
+    return (
+        min(p[0], r[0]) - 1e-9 <= q[0] <= max(p[0], r[0]) + 1e-9
+        and min(p[1], r[1]) - 1e-9 <= q[1] <= max(p[1], r[1]) + 1e-9
+    )
+
+
+def _orient(p: list[float], q: list[float], r: list[float]) -> int:
+    val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1])
+    if abs(val) < 1e-9:
+        return 0
+    return 1 if val > 0 else 2
+
+
+def _segments_intersect(p1: list[float], q1: list[float], p2: list[float], q2: list[float]) -> bool:
+    o1 = _orient(p1, q1, p2)
+    o2 = _orient(p1, q1, q2)
+    o3 = _orient(p2, q2, p1)
+    o4 = _orient(p2, q2, q1)
+    if o1 != o2 and o3 != o4:
+        return True
+    if o1 == 0 and _on_segment(p1, p2, q1):
+        return True
+    if o2 == 0 and _on_segment(p1, q2, q1):
+        return True
+    if o3 == 0 and _on_segment(p2, p1, q2):
+        return True
+    if o4 == 0 and _on_segment(p2, q1, q2):
+        return True
+    return False
+
+
+def _point_to_segment_dist(px: float, pz: float, ax: float, az: float, bx: float, bz: float) -> float:
+    dx = bx - ax
+    dz = bz - az
+    len2 = dx * dx + dz * dz
+    if len2 <= 1e-12:
+        return math.hypot(px - ax, pz - az)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (pz - az) * dz) / len2))
+    return math.hypot(px - (ax + t * dx), pz - (az + t * dz))
+
+
+def _polygon_clearance_m(poly_a: list[list[float]], poly_b: list[list[float]]) -> float:
+    """Exact minimum 2D Euclidean clearance (m) between two polygons; 0.0 if overlapping/nested."""
+    if len(poly_a) < 3 or len(poly_b) < 3:
+        return float("inf")
+
+    min_ax, max_ax, min_az, max_az = _poly_bbox(poly_a)
+    min_bx, max_bx, min_bz, max_bz = _poly_bbox(poly_b)
+    dx_gap = max(0.0, max(min_ax - max_bx, min_bx - max_ax))
+    dz_gap = max(0.0, max(min_az - max_bz, min_bz - max_az))
+    aabb_dist = math.hypot(dx_gap, dz_gap)
+    if aabb_dist >= 3.5:
+        return aabb_dist
+
+    na, nb = len(poly_a), len(poly_b)
+    for i in range(na):
+        a1, a2 = poly_a[i], poly_a[(i + 1) % na]
+        for j in range(nb):
+            if _segments_intersect(a1, a2, poly_b[j], poly_b[(j + 1) % nb]):
+                return 0.0
+
+    if _point_in_polygon(poly_a[0][0], poly_a[0][1], poly_b) or _point_in_polygon(
+        poly_b[0][0], poly_b[0][1], poly_a
+    ):
+        return 0.0
+
+    best = float("inf")
+    for p in poly_a:
+        for j in range(nb):
+            b1, b2 = poly_b[j], poly_b[(j + 1) % nb]
+            d = _point_to_segment_dist(p[0], p[1], b1[0], b1[1], b2[0], b2[1])
+            if d < best:
+                best = d
+    for p in poly_b:
+        for i in range(na):
+            a1, a2 = poly_a[i], poly_a[(i + 1) % na]
+            d = _point_to_segment_dist(p[0], p[1], a1[0], a1[1], a2[0], a2[1])
+            if d < best:
+                best = d
+    return best
+
+
+def _polygon_road_violation(
+    poly: list[list[float]],
+    roads: list[dict[str, Any]],
+    setback_m: float = 2.05,
+) -> tuple[float, float, float]:
+    """Return (worst_deficit_m, push_ux, push_uz) against all road polylines."""
+    if len(poly) < 3 or not roads:
+        return 0.0, 0.0, 0.0
+
+    min_px, max_px, min_pz, max_pz = _poly_bbox(poly)
+    pcx, pcz = _polygon_centroid_m(poly)
+    np_len = len(poly)
+    worst_deficit = 0.0
+    push_x, push_z = 0.0, 0.0
+
+    for road in roads:
+        pts = road.get("points_m") or []
+        req_dist = float(road.get("width_m", 12.0)) * 0.5 + setback_m
+        for k in range(len(pts) - 1):
+            ax, az = float(pts[k][0]), float(pts[k][1])
+            bx, bz = float(pts[k + 1][0]), float(pts[k + 1][1])
+            if (
+                max(ax, bx) + req_dist < min_px
+                or min(ax, bx) - req_dist > max_px
+                or max(az, bz) + req_dist < min_pz
+                or min(az, bz) - req_dist > max_pz
+            ):
+                continue
+
+            min_d = float("inf")
+            seg_a = [ax, az]
+            seg_b = [bx, bz]
+            for i in range(np_len):
+                if _segments_intersect(poly[i], poly[(i + 1) % np_len], seg_a, seg_b):
+                    min_d = 0.0
+                    break
+            if min_d > 0.0 and (
+                _point_in_polygon(ax, az, poly) or _point_in_polygon(bx, bz, poly)
+            ):
+                min_d = 0.0
+            if min_d > 0.0:
+                for p in poly:
+                    min_d = min(min_d, _point_to_segment_dist(p[0], p[1], ax, az, bx, bz))
+                for i in range(np_len):
+                    p1, p2 = poly[i], poly[(i + 1) % np_len]
+                    min_d = min(
+                        min_d,
+                        _point_to_segment_dist(ax, az, p1[0], p1[1], p2[0], p2[1]),
+                        _point_to_segment_dist(bx, bz, p1[0], p1[1], p2[0], p2[1]),
+                    )
+
+            deficit = req_dist - min_d
+            if deficit > worst_deficit:
+                worst_deficit = deficit
+                dx, dz = bx - ax, bz - az
+                slen = math.hypot(dx, dz) or 1.0
+                t = max(0.0, min(1.0, ((pcx - ax) * dx + (pcz - az) * dz) / (slen * slen)))
+                qx, qz = ax + t * dx, az + t * dz
+                vx, vz = pcx - qx, pcz - qz
+                vlen = math.hypot(vx, vz)
+                if vlen > 1e-6:
+                    push_x, push_z = vx / vlen, vz / vlen
+                else:
+                    push_x, push_z = -dz / slen, dx / slen
+
+    return worst_deficit, push_x, push_z
+
+
+def sanitize_city_layout(
+    buildings: list[dict[str, Any]],
+    roads: list[dict[str, Any]],
+    min_building_sep_m: float = 3.05,
+    min_road_setback_m: float = 2.05,
+) -> list[dict[str, Any]]:
+    """Deterministically audit and repair a city layout so every building has >= 3.0m
+    separation from every other building and >= 2.0m setback from road half-widths.
+    """
+    if not buildings:
+        return []
+
+    indexed = [(idx, dict(b)) for idx, b in enumerate(buildings)]
+    # Place landmarks first so hero buildings stay anchored in place
+    ordered = sorted(
+        indexed,
+        key=lambda item: (0 if item[1].get("landmark") else 1, item[0]),
+    )
+
+    accepted: list[tuple[int, dict[str, Any]]] = []
+    accepted_polys: list[tuple[list[list[float]], tuple[float, float, float, float]]] = []
+
+    def _is_valid(poly: list[list[float]]) -> bool:
+        deficit, _, _ = _polygon_road_violation(poly, roads, setback_m=min_road_setback_m)
+        if deficit > 0.0:
+            return False
+        bbox = _poly_bbox(poly)
+        for other_poly, ob in accepted_polys:
+            dx_gap = max(0.0, max(bbox[0] - ob[1], ob[0] - bbox[1]))
+            dz_gap = max(0.0, max(bbox[2] - ob[3], ob[2] - bbox[3]))
+            if math.hypot(dx_gap, dz_gap) >= min_building_sep_m:
+                continue
+            if _polygon_clearance_m(poly, other_poly) < min_building_sep_m:
+                return False
+        return True
+
+    compass = [
+        (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0),
+        (0.7071, 0.7071), (-0.7071, 0.7071), (0.7071, -0.7071), (-0.7071, -0.7071),
+    ]
+
+    for orig_idx, b in ordered:
+        orig_poly = [[float(p[0]), float(p[1])] for p in (b.get("footprint_m") or [])]
+        if len(orig_poly) < 3:
+            continue
+
+        if _is_valid(orig_poly):
+            accepted.append((orig_idx, b))
+            accepted_polys.append((orig_poly, _poly_bbox(orig_poly)))
+            continue
+
+        # Build deterministic shift candidates: first push out of road/building conflict, then spiral search
+        candidates: list[tuple[float, float]] = []
+        r_def, rx, rz = _polygon_road_violation(orig_poly, roads, setback_m=min_road_setback_m)
+        if r_def > 0.0:
+            for extra in (0.5, 2.0, 4.0, 7.0):
+                d = r_def + extra
+                candidates.append((rx * d, rz * d))
+
+        bcx, bcz = _polygon_centroid_m(orig_poly)
+        for other_poly, _ in accepted_polys:
+            if _polygon_clearance_m(orig_poly, other_poly) < min_building_sep_m:
+                ocx, ocz = _polygon_centroid_m(other_poly)
+                vx, vz = bcx - ocx, bcz - ocz
+                vlen = math.hypot(vx, vz) or 1.0
+                for step in (3.5, 6.5, 10.0, 14.0):
+                    candidates.append(((vx / vlen) * step, (vz / vlen) * step))
+                break
+
+        for dist in (2.5, 4.5, 7.0, 10.0, 14.0, 19.0, 25.0):
+            for ux, uz in compass:
+                candidates.append((ux * dist, uz * dist))
+
+        placed = False
+        for dx, dz in candidates:
+            shifted = [[round(p[0] + dx, 2), round(p[1] + dz, 2)] for p in orig_poly]
+            if _is_valid(shifted):
+                b["footprint_m"] = shifted
+                b["centroid_m"] = _polygon_centroid_m(shifted)
+                b["area_m2"] = round(_polygon_area_m2(shifted), 1)
+                accepted.append((orig_idx, b))
+                accepted_polys.append((shifted, _poly_bbox(shifted)))
+                placed = True
+                break
+
+        if not placed:
+            # Unresolvable overlap or road-bound artifact -> prune deterministically
+            continue
+
+    accepted.sort(key=lambda item: item[0])
+    return [b for _, b in accepted]
 
 
 # ---------------------------------------------------------------------------
 # Six Authentic Pakistani Presets (38–48 non-box buildings each)
 # ---------------------------------------------------------------------------
 def _build_air_uni_kharian() -> dict[str, Any]:
-    """Preset 1: Air University Kharian Campus & Baharwal Rd (~40 buildings)."""
+    """Preset 1: Air University Kharian Campus · Baharwal Rd, Panjan Kasana (open rural campus)."""
     roads = [
-        {"id": "r_baharwal", "name": "Baharwal Road", "width_m": 16.0, "points_m": [[-240.0, 92.0], [240.0, 92.0]]},
-        {"id": "r_spine", "name": "Campus Spine Avenue", "width_m": 13.0, "points_m": [[0.0, -220.0], [0.0, 220.0]]},
-        {"id": "r_crescent", "name": "Academic Crescent", "width_m": 10.0, "points_m": [[-175.0, -90.0], [175.0, -90.0]]},
-        {"id": "r_hostel_ln", "name": "Kharian Cantt Link", "width_m": 10.0, "points_m": [[-145.0, -210.0], [-145.0, 200.0]]},
-        {"id": "r_east_srv", "name": "East Service Road", "width_m": 10.0, "points_m": [[145.0, -210.0], [145.0, 200.0]]},
-        {"id": "r_south_bazar", "name": "Baharwal Bazaar Lane", "width_m": 9.0, "points_m": [[-230.0, 178.0], [230.0, 178.0]]},
+        {"id": "r_baharwal", "name": "Baharwal Road", "width_m": 16.0, "points_m": [[-270.0, 98.0], [270.0, 98.0]]},
+        {"id": "r_spine", "name": "Air University Entrance Avenue", "width_m": 13.0, "points_m": [[0.0, -235.0], [0.0, 230.0]]},
+        {"id": "r_crescent", "name": "Academic Loop Road", "width_m": 10.0, "points_m": [[-195.0, -88.0], [195.0, -88.0]]},
+        {"id": "r_west_srv", "name": "West Campus Service Road", "width_m": 9.0, "points_m": [[-172.0, -220.0], [-172.0, 215.0]]},
+        {"id": "r_east_srv", "name": "NASTP Campus Access Road", "width_m": 9.0, "points_m": [[172.0, -220.0], [172.0, 215.0]]},
+        {"id": "r_panjan_link", "name": "Panjan Kasana Village Link", "width_m": 8.0, "points_m": [[-260.0, 200.0], [260.0, 200.0]]},
     ]
     parks = [
-        {"id": "pk_quad", "name": "Central Campus Quad Lawn", "kind": "lawn", "polygon_m": [[-52.0, -76.0], [-12.0, -76.0], [-12.0, -18.0], [-52.0, -18.0]]},
-        {"id": "pk_sports", "name": "University Sports Oval", "kind": "lawn", "polygon_m": [[22.0, -198.0], [128.0, -198.0], [128.0, -114.0], [22.0, -114.0]]},
-        {"id": "pk_greenbelt", "name": "Baharwal Rd Greenbelt", "kind": "greenbelt", "polygon_m": [[-220.0, 74.0], [220.0, 74.0], [220.0, 82.0], [-220.0, 82.0]]},
-        {"id": "pk_mosque_lawn", "name": "Mosque Courtyard Lawn", "kind": "plaza", "polygon_m": [[92.0, -34.0], [132.0, -34.0], [132.0, -10.0], [92.0, -10.0]]},
+        {"id": "pk_quad", "name": "Central Campus Quad Lawn", "kind": "lawn", "polygon_m": [[-56.0, -74.0], [-14.0, -74.0], [-14.0, -14.0], [-56.0, -14.0]]},
+        {"id": "pk_sports", "name": "University Sports Oval", "kind": "lawn", "polygon_m": [[20.0, -206.0], [136.0, -206.0], [136.0, -116.0], [20.0, -116.0]]},
+        {"id": "pk_greenbelt", "name": "Baharwal Rd Rural Greenbelt", "kind": "greenbelt", "polygon_m": [[-255.0, 78.0], [255.0, 78.0], [255.0, 86.0], [-255.0, 86.0]]},
+        {"id": "pk_rural_west", "name": "Panjan Kasana Agricultural Green (West)", "kind": "lawn", "polygon_m": [[-255.0, -195.0], [-192.0, -195.0], [-192.0, -108.0], [-255.0, -108.0]]},
+        {"id": "pk_rural_east", "name": "Panjan Kasana Agricultural Green (East)", "kind": "lawn", "polygon_m": [[192.0, -195.0], [255.0, -195.0], [255.0, -108.0], [192.0, -108.0]]},
+        {"id": "pk_parking_main", "name": "Main Campus Visitor Parking", "kind": "plaza", "polygon_m": [[-136.0, 50.0], [-56.0, 50.0], [-56.0, 74.0], [-136.0, 74.0]]},
+        {"id": "pk_parking_nastp", "name": "NASTP & Auditorium Parking Area", "kind": "plaza", "polygon_m": [[56.0, 50.0], [136.0, 50.0], [136.0, 74.0], [56.0, 74.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "au_main_academic",
             "Air University Main Academic Block",
             "University Academic",
             stories=3,
-            height_m=11.8,
-            footprint_m=_poly_u_shape(-86.0, -40.0, 56.0, 38.0, wing_w=15.0, notch_d=21.0, rot_deg=0.0),
-            occupants=420,
+            cx=-96.0,
+            cz=-40.0,
+            w=39.0,
+            d=30.0,
+            footprint_shape="U-Shape",
             facade_style="university_campus",
+            occupants=420,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=11.4,
             priority_weight=1.75,
         ),
-        _make_building(
-            "au_eng_cs_wing",
-            "Engineering & CS Wing",
-            "University Engineering",
+        _make_grid_building(
+            "au_nastp_block",
+            "NASTP Kharian Block",
+            "Aerospace & Tech Campus",
             stories=4,
-            height_m=15.2,
-            footprint_m=_poly_l_shape(48.0, -44.0, 48.0, 40.0, wing_w=20.0, wing_d=18.0, rot_deg=0.0),
-            occupants=260,
+            cx=66.0,
+            cz=-42.0,
+            w=36.0,
+            d=30.0,
+            footprint_shape="Stepped",
+            facade_style="modern_glass",
+            occupants=280,
+            has_open_ground_floor=False,
+            landmark=True,
+            solar_rooftop=True,
+            height_m=14.8,
+            priority_weight=1.70,
+        ),
+        _make_grid_building(
+            "au_auditorium",
+            "AU Auditorium",
+            "University Assembly",
+            stories=2,
+            cx=62.0,
+            cz=24.0,
+            w=32.0,
+            d=24.0,
+            footprint_shape="Rect",
             facade_style="university_campus",
+            occupants=320,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
-            priority_weight=1.70,
+            height_m=9.2,
+            priority_weight=1.65,
         ),
-        _make_building(
+        _make_grid_building(
+            "au_mosque",
+            "Prayer Hall / Mosque",
+            "Civic / Mosque",
+            stories=2,
+            cx=128.0,
+            cz=-44.0,
+            w=22.0,
+            d=20.0,
+            footprint_shape="Rect",
+            facade_style="civic_clinic",
+            occupants=220,
+            has_open_ground_floor=False,
+            landmark=True,
+            solar_rooftop=False,
+            height_m=8.4,
+            priority_weight=1.55,
+        ),
+        _make_grid_building(
+            "au_admin_wing",
+            "Campus Admin & Registrar Wing",
+            "University Admin",
+            stories=3,
+            cx=-96.0,
+            cz=22.0,
+            w=30.0,
+            d=24.0,
+            footprint_shape="L-Shape",
+            facade_style="university_campus",
+            occupants=175,
+            has_open_ground_floor=False,
+            landmark=True,
+            solar_rooftop=True,
+            height_m=10.8,
+            priority_weight=1.60,
+        ),
+        _make_grid_building(
+            "au_eng_cs_wing",
+            "Engineering & Avionics Wing",
+            "University Engineering",
+            stories=4,
+            cx=-138.0,
+            cz=-42.0,
+            w=30.0,
+            d=26.0,
+            footprint_shape="L-Shape",
+            facade_style="university_campus",
+            occupants=240,
+            has_open_ground_floor=True,
+            landmark=False,
+            solar_rooftop=True,
+            height_m=14.4,
+            priority_weight=1.65,
+        ),
+        _make_grid_building(
             "au_central_library",
             "Central Library & Digital Archive",
             "University Library",
             stories=3,
-            height_m=11.4,
-            footprint_m=_poly_t_shape(-82.0, 26.0, 42.0, 32.0, stem_w=16.0, cap_d=14.0, rot_deg=0.0),
-            occupants=180,
+            cx=-42.0,
+            cz=22.0,
+            w=28.5,
+            d=24.0,
+            footprint_shape="T-Shape",
             facade_style="university_campus",
+            occupants=190,
             has_open_ground_floor=False,
-            landmark=True,
+            landmark=False,
             solar_rooftop=True,
+            height_m=10.8,
             priority_weight=1.55,
         ),
-        _make_building(
-            "au_auditorium",
-            "Jinnah Convention Auditorium",
-            "University Assembly",
-            stories=2,
-            height_m=10.2,
-            footprint_m=_poly_chamfer_rect(48.0, 26.0, 40.0, 30.0, chamfer=6.0, rot_deg=0.0),
-            occupants=300,
-            facade_style="university_campus",
-            has_open_ground_floor=True,
-            landmark=True,
-            solar_rooftop=False,
-            priority_weight=1.65,
-        ),
-        _make_building(
+        _make_grid_building(
             "au_hostel_a",
-            "Campus Hostel A (Men's)",
+            "Men's Hostel Wing A",
             "Residential Hostel",
-            stories=4,
-            footprint_m=_poly_h_shape(-80.0, -152.0, 50.0, 38.0, wing_w=14.0, bar_d=12.0),
+            stories=3,
+            cx=-108.0,
+            cz=-154.0,
+            w=36.0,
+            d=27.0,
+            footprint_shape="H-Shape",
+            facade_style="residential_block",
             occupants=195,
-            facade_style="residential_block",
             has_open_ground_floor=False,
+            landmark=False,
             solar_rooftop=True,
         ),
-        _make_building(
+        _make_grid_building(
             "au_hostel_b",
-            "Campus Hostel B (Women's)",
+            "Women's Hostel Wing B",
             "Residential Hostel",
-            stories=4,
-            footprint_m=_poly_u_shape(-24.0, -152.0, 34.0, 36.0, wing_w=10.0, notch_d=18.0, rot_deg=180.0),
-            occupants=180,
+            stories=3,
+            cx=-42.0,
+            cz=-154.0,
+            w=30.0,
+            d=27.0,
+            footprint_shape="U-Shape",
             facade_style="residential_block",
+            occupants=180,
             has_open_ground_floor=False,
+            landmark=False,
+            solar_rooftop=True,
+            rot_deg=180.0,
+        ),
+        _make_grid_building(
+            "au_hostel_faculty",
+            "Faculty Hostel & Guest Wing",
+            "Residential Hostel",
+            stories=2,
+            cx=-138.0,
+            cz=22.0,
+            w=24.0,
+            d=21.0,
+            footprint_shape="L-Shape",
+            facade_style="residential_block",
+            occupants=85,
+            has_open_ground_floor=False,
+            landmark=False,
             solar_rooftop=True,
         ),
-        _make_building(
-            "au_mosque",
-            "Jamia Masjid Air University",
-            "Civic / Mosque",
+        _make_grid_building(
+            "au_cafeteria",
+            "Student Cafeteria & Commons",
+            "Campus Dining",
             stories=2,
-            height_m=8.8,
-            footprint_m=_poly_chamfer_rect(112.0, -54.0, 24.0, 22.0, chamfer=4.5),
-            occupants=220,
+            cx=128.0,
+            cz=22.0,
+            w=24.0,
+            d=21.0,
+            footprint_shape="Rect",
+            facade_style="university_campus",
+            occupants=145,
+            has_open_ground_floor=True,
+            landmark=False,
+            solar_rooftop=False,
+        ),
+        _make_grid_building(
+            "au_medical_unit",
+            "Campus Medical Dispensary",
+            "Essential Clinic",
+            stories=2,
+            cx=214.0,
+            cz=-44.0,
+            w=24.0,
+            d=21.0,
+            footprint_shape="T-Shape",
             facade_style="civic_clinic",
+            occupants=75,
+            has_open_ground_floor=False,
+            landmark=False,
+            solar_rooftop=True,
+            priority_weight=1.75,
+        ),
+        _make_grid_building(
+            "au_aerospace_lab",
+            "Aerospace Structures & Propulsion Lab",
+            "University Lab",
+            stories=2,
+            cx=214.0,
+            cz=22.0,
+            w=28.0,
+            d=22.0,
+            footprint_shape="Rect",
+            facade_style="university_campus",
+            occupants=110,
+            has_open_ground_floor=False,
+            landmark=False,
+            solar_rooftop=True,
+        ),
+        _make_grid_building(
+            "au_gatehouse",
+            "Baharwal Rd Main Gatehouse",
+            "Campus Security",
+            stories=2,
+            cx=-24.0,
+            cz=68.0,
+            w=18.0,
+            d=14.0,
+            footprint_shape="Rect",
+            facade_style="civic_clinic",
+            occupants=32,
             has_open_ground_floor=False,
             landmark=False,
             solar_rooftop=False,
         ),
-        _make_building(
-            "au_cafeteria",
-            "Student Cafeteria & Bookshop",
-            "Campus Dining",
-            stories=2,
-            footprint_m=_poly_l_shape(112.0, 22.0, 28.0, 26.0, wing_w=13.0, wing_d=12.0, rot_deg=90.0),
-            occupants=145,
-            facade_style="soft_story_plaza",
-            has_open_ground_floor=True,
-            solar_rooftop=False,
-        ),
     ]
 
+    # Spaced open-campus research annexes & Panjan Kasana rural village structures (NO crowded city plazas/apartments)
     slots = [
-        # West of Kharian Cantt Link (x ~ -188)
-        (-192.0, -172.0, 30.0, 24.0, 0.0, "Cantt West"),
-        (-192.0, -130.0, 28.0, 22.0, 5.0, "Cantt West"),
-        (-192.0, -56.0, 32.0, 24.0, 0.0, "Faculty Row"),
-        (-192.0, -14.0, 30.0, 24.0, 0.0, "Faculty Row"),
-        (-192.0, 36.0, 32.0, 26.0, 0.0, "Faculty Row"),
-        (-192.0, 134.0, 34.0, 24.0, 0.0, "Baharwal West"),
-        (-192.0, 212.0, 32.0, 22.0, 0.0, "Baharwal South"),
-        # Between Kharian Cantt Link (-145) and Spine (0), south of Baharwal Rd
-        (-102.0, 134.0, 30.0, 24.0, 0.0, "Baharwal Rd"),
-        (-54.0, 134.0, 32.0, 24.0, 0.0, "Baharwal Rd"),
-        (-102.0, 214.0, 28.0, 22.0, 0.0, "Bazaar Lane"),
-        (-52.0, 214.0, 30.0, 22.0, 0.0, "Bazaar Lane"),
-        # Between Spine (0) and East Service (145), south of Baharwal Rd
-        (42.0, 134.0, 32.0, 24.0, 0.0, "Baharwal Plaza"),
-        (94.0, 134.0, 34.0, 24.0, 0.0, "Baharwal Plaza"),
-        (42.0, 214.0, 30.0, 22.0, 0.0, "Bazaar East"),
-        (94.0, 214.0, 32.0, 22.0, 0.0, "Bazaar East"),
-        # East of East Service (x ~ 188)
-        (190.0, -172.0, 30.0, 24.0, 0.0, "East Block"),
-        (190.0, -130.0, 28.0, 22.0, 0.0, "East Block"),
-        (190.0, -56.0, 32.0, 24.0, 0.0, "Medical Wing"),
-        (190.0, -14.0, 30.0, 22.0, 0.0, "East Annex"),
-        (190.0, 36.0, 32.0, 24.0, 0.0, "East Plaza"),
-        (190.0, 134.0, 34.0, 24.0, 0.0, "Baharwal East"),
-        (190.0, 214.0, 30.0, 22.0, 0.0, "Baharwal East"),
-        # Northern perimeter (z ~ -195 to -125)
-        (-120.0, -206.0, 26.0, 20.0, 0.0, "North Sector"),
-        (-74.0, -206.0, 26.0, 20.0, 0.0, "North Sector"),
-        (-28.0, -206.0, 26.0, 20.0, 0.0, "North Sector"),
-        (-24.0, -108.0, 24.0, 18.0, 0.0, "Quad North"),
-        (-118.0, -108.0, 24.0, 18.0, 0.0, "Admin Annex"),
-        # Far corners
-        (-232.0, -56.0, 24.0, 22.0, 0.0, "Cantt Edge"),
-        (-232.0, 36.0, 24.0, 22.0, 0.0, "Cantt Edge"),
-        (232.0, -56.0, 24.0, 22.0, 0.0, "Sarai Edge"),
-        (232.0, 36.0, 24.0, 22.0, 0.0, "Sarai Edge"),
-        (232.0, 134.0, 24.0, 22.0, 0.0, "Sarai Edge"),
+        # West Campus & Panjan Kasana rural frontage
+        (-216.0, -48.0, 26.0, 20.0, 0.0, "West Campus"),
+        (-216.0, 24.0, 26.0, 20.0, 0.0, "West Campus"),
+        (-216.0, 146.0, 26.0, 20.0, 4.0, "Panjan Kasana"),
+        (-216.0, 232.0, 24.0, 18.0, -3.0, "Panjan Kasana"),
+        # South of Baharwal Road (open rural village clusters with wide green spacing)
+        (-128.0, 146.0, 24.0, 18.0, 0.0, "Baharwal South"),
+        (-54.0, 146.0, 26.0, 20.0, 0.0, "Baharwal South"),
+        (54.0, 146.0, 26.0, 20.0, 0.0, "Baharwal South"),
+        (128.0, 146.0, 24.0, 18.0, 0.0, "Baharwal South"),
+        (-128.0, 232.0, 24.0, 18.0, 0.0, "Panjan Kasana"),
+        (-54.0, 232.0, 24.0, 18.0, 0.0, "Panjan Kasana"),
+        (54.0, 232.0, 24.0, 18.0, 0.0, "Panjan Kasana"),
+        (128.0, 232.0, 24.0, 18.0, 0.0, "Panjan Kasana"),
+        # East NASTP / Rural margin
+        (216.0, 146.0, 26.0, 20.0, -4.0, "East Rural"),
+        (216.0, 232.0, 24.0, 18.0, 3.0, "East Rural"),
+        # North campus perimeter (spaced around hostels & sports oval)
+        (-128.0, -214.0, 26.0, 20.0, 0.0, "North Campus"),
+        (-54.0, -214.0, 26.0, 20.0, 0.0, "North Campus"),
+        (-128.0, -114.0, 24.0, 18.0, 0.0, "Academic North"),
+        (128.0, -114.0, 24.0, 18.0, 0.0, "NASTP North"),
     ]
     templates = [
-        ("Baharwal Commercial Plaza #{num}", "Commercial Soft-Story", 3, "soft_story_plaza", True, False, 75),
-        ("Kharian Faculty Quarters #{num}", "Residential Block", 3, "residential_block", False, True, 55),
-        ("Cantt Link Arcade #{num}", "Commercial Soft-Story", 4, "soft_story_plaza", True, False, 90),
-        ("Kharian Rural Health Annex #{num}", "Essential Clinic", 2, "civic_clinic", False, True, 65),
-        ("Academic Research Pod #{num}", "University Lab", 3, "university_campus", False, True, 85),
-        ("Baharwal Mixed Flats #{num}", "Residential Block", 3, "residential_block", True, False, 68),
+        ("Panjan Kasana Rural Homestead #{num}", "Residential Block", 3, "residential_block", False, False, 42),
+        ("Campus Research Annex #{num}", "University Lab", 3, "university_campus", False, True, 75),
+        ("Faculty Quarters Wing #{num}", "Residential Block", 3, "residential_block", True, True, 58),
+        ("NASTP Innovation Hangar #{num}", "Aerospace & Tech Campus", 3, "modern_glass", False, True, 90),
+        ("Kharian Rural Health Post #{num}", "Essential Clinic", 2, "civic_clinic", False, True, 48),
+        ("Campus Utility & Solar Pavilion #{num}", "University Lab", 2, "university_campus", False, True, 36),
     ]
     buildings.extend(_populate_neighborhood_ring("au", slots, templates, len(buildings)))
 
     return {
         "id": "air_uni_kharian",
         "title": "Air University Kharian Campus",
-        "subtitle": "Gujrat District · Baharwal Rd Campus & Commercial Corridor",
+        "subtitle": "Baharwal Rd, Panjan Kasana · Open Rural Campus & NASTP Aerospace Corridor",
         "lat": 32.7647,
         "lon": 73.9063,
         "city_id": "gujrat",
         "default_site_class": "D",
         "default_pga_g": 0.34,
         "default_ground_motion_id": "islamabad_margalla_z3",
-        "landmark_title": "Air University Kharian Campus",
+        "landmark_title": "Air University Main Academic Block",
         "road_names": [r["name"] for r in roads[:4]],
         "parks_m": parks,
         "roads_m": roads,
@@ -654,69 +1345,89 @@ def _build_google_pakistan_isb() -> dict[str, Any]:
         {"id": "pk_g6_plaza", "name": "Blue Area Civic Plaza", "kind": "plaza", "polygon_m": [[22.0, 122.0], [116.0, 122.0], [116.0, 186.0], [22.0, 186.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "gpk_office_hub",
             "Google Pakistan Office Hub",
             "Tech Office Hub",
-            stories=6,
-            height_m=24.0,
-            footprint_m=_poly_l_shape(-68.0, -52.0, 52.0, 42.0, wing_w=24.0, wing_d=20.0, rot_deg=0.0),
-            occupants=320,
+            stories=5,
+            cx=-68.0,
+            cz=-52.0,
+            w=48.0,
+            d=39.0,
+            footprint_shape="Stepped",
             facade_style="modern_glass",
+            occupants=320,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=20.0,
             priority_weight=1.70,
         ),
-        _make_building(
+        _make_grid_building(
             "gpk_tech_annex",
             "Tech & Innovation Annex",
             "Tech Campus",
             stories=5,
-            height_m=19.8,
-            footprint_m=_poly_stepped(68.0, -52.0, 44.0, 36.0),
-            occupants=220,
+            cx=68.0,
+            cz=-52.0,
+            w=42.0,
+            d=36.0,
+            footprint_shape="L-Shape",
             facade_style="modern_glass",
+            occupants=220,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=19.8,
             priority_weight=1.55,
         ),
-        _make_building(
+        _make_grid_building(
             "gpk_metro_plaza",
             "Blue Area Metro Bus Plaza",
             "Commercial Soft-Story",
             stories=4,
-            height_m=15.6,
-            footprint_m=_poly_u_shape(-68.0, 48.0, 48.0, 36.0, wing_w=14.0, notch_d=18.0),
-            occupants=245,
+            cx=-68.0,
+            cz=48.0,
+            w=45.0,
+            d=36.0,
+            footprint_shape="U-Shape",
             facade_style="soft_story_plaza",
+            occupants=245,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
+            height_m=15.6,
             priority_weight=1.60,
         ),
-        _make_building(
+        _make_grid_building(
             "gpk_jinnah_tower_1",
             "Jinnah Avenue Corporate Tower",
             "Commercial High-Rise",
-            stories=7,
-            height_m=26.5,
-            footprint_m=_poly_chamfer_rect(68.0, 48.0, 38.0, 34.0, chamfer=5.5),
-            occupants=290,
+            stories=5,
+            cx=68.0,
+            cz=48.0,
+            w=36.0,
+            d=32.0,
+            footprint_shape="Rect",
             facade_style="modern_glass",
+            occupants=290,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=20.4,
         ),
-        _make_building(
+        _make_grid_building(
             "gpk_polyclinic",
             "Blue Area Emergency Polyclinic",
             "Essential Clinic",
             stories=3,
-            footprint_m=_poly_t_shape(68.0, -152.0, 38.0, 30.0),
-            occupants=165,
+            cx=68.0,
+            cz=-152.0,
+            w=36.0,
+            d=30.0,
+            footprint_shape="T-Shape",
             facade_style="civic_clinic",
+            occupants=165,
             has_open_ground_floor=False,
             landmark=False,
             solar_rooftop=True,
@@ -813,53 +1524,69 @@ def _build_liberty_lahore() -> dict[str, Any]:
         {"id": "pk_dblock", "name": "Gulberg III Park", "kind": "lawn", "polygon_m": [[24.0, 130.0], [112.0, 130.0], [112.0, 192.0], [24.0, 192.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "lib_main_plaza",
             "Liberty Market Commercial Plaza",
             "Commercial Soft-Story",
             stories=4,
-            height_m=15.6,
-            footprint_m=_poly_u_shape(-76.0, -48.0, 44.0, 34.0, wing_w=13.0, notch_d=18.0),
-            occupants=310,
+            cx=-76.0,
+            cz=-48.0,
+            w=42.0,
+            d=33.0,
+            footprint_shape="U-Shape",
             facade_style="soft_story_plaza",
+            occupants=310,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
+            height_m=15.6,
             priority_weight=1.65,
         ),
-        _make_building(
+        _make_grid_building(
             "lib_gulberg_clinic",
             "Gulberg III Diagnostic Clinic",
             "Essential Clinic",
             stories=3,
-            footprint_m=_poly_t_shape(76.0, -48.0, 36.0, 28.0),
-            occupants=165,
+            cx=76.0,
+            cz=-48.0,
+            w=36.0,
+            d=27.0,
+            footprint_shape="T-Shape",
             facade_style="civic_clinic",
+            occupants=165,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
             priority_weight=1.75,
         ),
-        _make_building(
+        _make_grid_building(
             "lib_corp_center",
             "Main Blvd Corporate Tower",
             "Commercial Office",
-            stories=6,
-            footprint_m=_poly_stepped(-76.0, 52.0, 40.0, 34.0),
-            occupants=275,
+            stories=5,
+            cx=-76.0,
+            cz=52.0,
+            w=39.0,
+            d=33.0,
+            footprint_shape="Stepped",
             facade_style="modern_glass",
+            occupants=275,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
         ),
-        _make_building(
+        _make_grid_building(
             "lib_dupatta_arcade",
             "Dupatta Gali Heritage Arcade",
             "Commercial Soft-Story",
             stories=3,
-            footprint_m=_poly_l_shape(76.0, 52.0, 42.0, 32.0, wing_w=18.0, wing_d=15.0),
-            occupants=230,
+            cx=76.0,
+            cz=52.0,
+            w=39.0,
+            d=30.0,
+            footprint_shape="L-Shape",
             facade_style="soft_story_plaza",
+            occupants=230,
             has_open_ground_floor=True,
             landmark=False,
             solar_rooftop=False,
@@ -959,54 +1686,71 @@ def _build_g10_islamabad() -> dict[str, Any]:
         {"id": "pk_g10_courtyard", "name": "Markaz Pedestrian Plaza", "kind": "plaza", "polygon_m": [[-24.0, -24.0], [24.0, -24.0], [24.0, 24.0], [-24.0, 24.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "g10_markaz_hub",
             "G-10 Markaz Central Arcade",
             "Commercial Soft-Story",
             stories=4,
-            height_m=15.4,
-            footprint_m=_poly_u_shape(-74.0, -34.0, 44.0, 34.0, wing_w=13.0, notch_d=17.0),
-            occupants=285,
+            cx=-74.0,
+            cz=-34.0,
+            w=42.0,
+            d=33.0,
+            footprint_shape="U-Shape",
             facade_style="soft_story_plaza",
+            occupants=285,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
+            height_m=15.4,
             priority_weight=1.60,
         ),
-        _make_building(
+        _make_grid_building(
             "g10_model_college",
             "Islamabad Model College G-10",
             "Public School",
             stories=3,
-            footprint_m=_poly_u_shape(72.0, -34.0, 46.0, 34.0, wing_w=14.0, notch_d=18.0, rot_deg=180.0),
-            occupants=340,
+            cx=72.0,
+            cz=-34.0,
+            w=45.0,
+            d=33.0,
+            footprint_shape="U-Shape",
             facade_style="university_campus",
+            occupants=340,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
             priority_weight=1.70,
+            rot_deg=180.0,
         ),
-        _make_building(
+        _make_grid_building(
             "g10_federal_clinic",
             "G-10 Federal Polyclinic",
             "Essential Clinic",
             stories=3,
-            footprint_m=_poly_l_shape(74.0, 48.0, 36.0, 30.0),
-            occupants=155,
+            cx=74.0,
+            cz=48.0,
+            w=36.0,
+            d=30.0,
+            footprint_shape="L-Shape",
             facade_style="civic_clinic",
+            occupants=155,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
             priority_weight=1.75,
         ),
-        _make_building(
+        _make_grid_building(
             "g10_it_center",
             "G-10 IT & Banking Complex",
             "Commercial Office",
             stories=5,
-            footprint_m=_poly_stepped(-74.0, 48.0, 38.0, 30.0),
-            occupants=215,
+            cx=-74.0,
+            cz=48.0,
+            w=36.0,
+            d=30.0,
+            footprint_shape="Stepped",
             facade_style="modern_glass",
+            occupants=215,
             has_open_ground_floor=False,
             landmark=False,
             solar_rooftop=True,
@@ -1102,56 +1846,72 @@ def _build_upper_adda_mzf() -> dict[str, Any]:
         {"id": "pk_mzf_lawn", "name": "Upper Adda Civic Lawn", "kind": "lawn", "polygon_m": [[-84.0, 128.0], [84.0, 128.0], [84.0, 182.0], [-84.0, 182.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "mzf_public_school",
             "Muzaffarabad Public High School",
             "Public School",
             stories=2,
-            height_m=7.4,
-            footprint_m=_poly_u_shape(-38.0, -48.0, 44.0, 32.0, wing_w=13.0, notch_d=17.0),
-            occupants=290,
+            cx=-38.0,
+            cz=-48.0,
+            w=42.0,
+            d=30.0,
+            footprint_shape="U-Shape",
             facade_style="university_campus",
+            occupants=290,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=7.4,
             priority_weight=1.75,
         ),
-        _make_building(
+        _make_grid_building(
             "mzf_transit_plaza",
             "Upper Adda Transit Plaza",
             "Commercial Soft-Story",
             stories=3,
-            height_m=11.4,
-            footprint_m=_poly_l_shape(42.0, -48.0, 40.0, 30.0, wing_w=16.0, wing_d=14.0),
-            occupants=220,
+            cx=42.0,
+            cz=-48.0,
+            w=39.0,
+            d=30.0,
+            footprint_shape="L-Shape",
             facade_style="soft_story_plaza",
+            occupants=220,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
+            height_m=11.4,
             priority_weight=1.60,
         ),
-        _make_building(
+        _make_grid_building(
             "mzf_district_clinic",
             "Upper Adda Emergency Clinic",
             "Essential Clinic",
             stories=2,
-            height_m=7.6,
-            footprint_m=_poly_t_shape(-38.0, 50.0, 36.0, 28.0),
-            occupants=145,
+            cx=-38.0,
+            cz=50.0,
+            w=36.0,
+            d=27.0,
+            footprint_shape="T-Shape",
             facade_style="civic_clinic",
+            occupants=145,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=True,
+            height_m=7.6,
             priority_weight=1.80,
         ),
-        _make_building(
+        _make_grid_building(
             "mzf_bank_rd_arcade",
             "Bank Road Commercial Center",
             "Commercial Soft-Story",
             stories=4,
-            footprint_m=_poly_stepped(44.0, 50.0, 36.0, 28.0),
-            occupants=185,
+            cx=44.0,
+            cz=50.0,
+            w=36.0,
+            d=27.0,
+            footprint_shape="Stepped",
             facade_style="soft_story_plaza",
+            occupants=185,
             has_open_ground_floor=True,
             landmark=False,
             solar_rooftop=False,
@@ -1244,56 +2004,72 @@ def _build_jinnah_rd_quetta() -> dict[str, Any]:
         {"id": "pk_qta_belt", "name": "Zarghoon Rd Greenbelt", "kind": "greenbelt", "polygon_m": [[-240.0, 14.0], [240.0, 14.0], [240.0, 22.0], [-240.0, 22.0]]},
     ]
     buildings = [
-        _make_building(
+        _make_grid_building(
             "qta_emergency_clinic",
             "Quetta Emergency Health Clinic",
             "Essential Clinic",
             stories=2,
-            height_m=7.8,
-            footprint_m=_poly_l_shape(-64.0, -54.0, 42.0, 34.0, wing_w=18.0, wing_d=15.0),
-            occupants=160,
+            cx=-64.0,
+            cz=-54.0,
+            w=42.0,
+            d=33.0,
+            footprint_shape="L-Shape",
             facade_style="civic_clinic",
+            occupants=160,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=True,
+            height_m=7.8,
             priority_weight=1.80,
         ),
-        _make_building(
+        _make_grid_building(
             "qta_science_annex",
             "Quetta Science & Engineering College",
             "University Academic",
             stories=3,
-            height_m=11.4,
-            footprint_m=_poly_u_shape(64.0, 58.0, 46.0, 34.0, wing_w=14.0, notch_d=18.0),
-            occupants=280,
+            cx=64.0,
+            cz=58.0,
+            w=45.0,
+            d=33.0,
+            footprint_shape="U-Shape",
             facade_style="university_campus",
+            occupants=280,
             has_open_ground_floor=False,
             landmark=True,
             solar_rooftop=True,
+            height_m=11.4,
             priority_weight=1.70,
         ),
-        _make_building(
+        _make_grid_building(
             "qta_jinnah_arcade",
             "Jinnah Road Commercial Arcade",
             "Commercial Soft-Story",
             stories=4,
-            height_m=15.0,
-            footprint_m=_poly_stepped(-64.0, 58.0, 40.0, 32.0),
-            occupants=240,
+            cx=-64.0,
+            cz=58.0,
+            w=39.0,
+            d=30.0,
+            footprint_shape="Stepped",
             facade_style="soft_story_plaza",
+            occupants=240,
             has_open_ground_floor=True,
             landmark=True,
             solar_rooftop=False,
+            height_m=15.0,
             priority_weight=1.60,
         ),
-        _make_building(
+        _make_grid_building(
             "qta_secretariat_wing",
             "Zarghoon Civic Secretariat",
             "Civic Office",
             stories=3,
-            footprint_m=_poly_t_shape(-64.0, -154.0, 44.0, 30.0),
-            occupants=205,
+            cx=-64.0,
+            cz=-154.0,
+            w=42.0,
+            d=30.0,
+            footprint_shape="T-Shape",
             facade_style="civic_clinic",
+            occupants=205,
             has_open_ground_floor=False,
             landmark=False,
             solar_rooftop=True,
@@ -1379,6 +2155,12 @@ CITY_MAP_PRESETS: dict[str, dict[str, Any]] = {
     "upper_adda_mzf": _build_upper_adda_mzf(),
     "jinnah_rd_quetta": _build_jinnah_rd_quetta(),
 }
+for _preset_id, _preset_data in CITY_MAP_PRESETS.items():
+    _preset_data["buildings"] = sanitize_city_layout(
+        _preset_data["buildings"], _preset_data["roads_m"]
+    )
+    for _bldg in _preset_data["buildings"]:
+        _bldg["preset_id"] = _preset_id
 
 
 def list_city_map_presets() -> list[dict[str, Any]]:
@@ -1611,6 +2393,7 @@ def _generate_procedural_fallback(
             )
         )
 
+    buildings = sanitize_city_layout(buildings, roads)
     return {
         "id": f"osm_{lat:.4f}_{lon:.4f}",
         "title": f"{city_info['name']} Neighborhood ({lat:.4f}, {lon:.4f})",
@@ -1621,13 +2404,16 @@ def _generate_procedural_fallback(
         "default_site_class": str(city_info["default_site_class"]),
         "default_pga_g": default_pga,
         "default_ground_motion_id": str(city_info["default_ground_motion_id"]),
-        "landmark_title": buildings[0]["name"],
+        "landmark_title": buildings[0]["name"] if buildings else city_info["name"],
         "road_names": [r["name"] for r in roads],
         "parks_m": parks,
         "roads_m": roads,
         "buildings": buildings,
         "source_mode": "offline_synthetic_fallback",
     }
+
+
+_AIR_UNI_OSM_CACHE: dict[int, dict[str, Any]] = {}
 
 
 def fetch_osm_neighborhood(
@@ -1758,9 +2544,11 @@ def fetch_osm_neighborhood(
     if len(buildings) < 5:
         return _generate_procedural_fallback(lat, lon, city_id, radius_m)
 
-    # Cap to 55 largest/most prominent buildings to maintain crisp 60fps Three.js budget
+    # Cap to 55 largest/most prominent buildings after zero-overlap sanitization
     buildings.sort(key=lambda b: (1 if b["landmark"] else 0, b["area_m2"] * b["stories"]), reverse=True)
-    buildings = buildings[:55]
+    buildings = sanitize_city_layout(buildings[:80], roads)[:55]
+    if not buildings:
+        return _generate_procedural_fallback(lat, lon, city_id, radius_m)
     if not any(b["landmark"] for b in buildings):
         buildings[0]["landmark"] = True
 
@@ -1782,6 +2570,42 @@ def fetch_osm_neighborhood(
         "buildings": buildings,
         "source_mode": "live_overpass_osm",
     }
+
+
+def fetch_air_uni_kharian_osm(
+    radius_m: int = 420,
+    timeout_s: float = 8.0,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Optional/cached Overpass OSM fetch centered on Air University Kharian (Baharwal Rd, Panjan Kasana)."""
+    r_clean = max(200, min(600, int(radius_m)))
+    if use_cache and r_clean in _AIR_UNI_OSM_CACHE:
+        cached = _AIR_UNI_OSM_CACHE[r_clean]
+        return {
+            **cached,
+            "parks_m": [dict(pk) for pk in cached.get("parks_m", [])],
+            "roads_m": [dict(rd) for rd in cached.get("roads_m", [])],
+            "buildings": [dict(b) for b in cached.get("buildings", [])],
+        }
+
+    osm_scene = fetch_osm_neighborhood(32.7647, 73.9063, radius_m=r_clean, timeout_s=timeout_s)
+    if osm_scene.get("source_mode") == "live_overpass_osm" and len(osm_scene.get("buildings", [])) >= 3:
+        sanitized_bldgs = sanitize_city_layout(osm_scene["buildings"], osm_scene.get("roads_m", []))
+        for b in sanitized_bldgs:
+            b["preset_id"] = "air_uni_kharian"
+        result = {
+            **osm_scene,
+            "id": "air_uni_kharian",
+            "title": "Air University Kharian Campus · Live OSM",
+            "subtitle": f"Baharwal Rd, Panjan Kasana · Overpass OSM ({len(sanitized_bldgs)} footprints, r={r_clean}m)",
+            "buildings": sanitized_bldgs,
+            "source_mode": "live_overpass_osm",
+        }
+        if use_cache:
+            _AIR_UNI_OSM_CACHE[r_clean] = result
+        return result
+
+    return get_city_map_preset("air_uni_kharian")
 
 
 # ---------------------------------------------------------------------------
@@ -2041,11 +2865,11 @@ def _interp_1d(x: float, xp: Any, fp: Any) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Tier 1 -> Tier 2 BuildingSpec Converter (< 2.0s OpenSeesPy runtime)
+# Tier 1 -> Tier 2 BuildingSpec Converter (1-to-1 Single Source of Truth)
 # ---------------------------------------------------------------------------
 def building_footprint_to_spec(building: dict[str, Any]) -> BuildingSpec:
-    """Convert any Tier 1 building footprint into a realistic BuildingSpec clamped to
-    2-5 stories and 1-3 bays per axis, guaranteeing < 2.0s OpenSeesPy simulation runtime.
+    """Convert any Tier 1 building into an exact 1-to-1 BuildingSpec preserving
+    cell_mask, bay_w/bay_d, story_heights, footprint_shape, and facade_style untouched.
     """
     raw_id = str(building.get("id") or "city_building").strip()
     clean_id = "".join(ch if (ch.isalnum() or ch in "_-") else "_" for ch in raw_id)[:48] or "city_building"
@@ -2055,9 +2879,6 @@ def building_footprint_to_spec(building: dict[str, Any]) -> BuildingSpec:
     has_open_ground = bool(building.get("has_open_ground_floor", building.get("soft_story", False)))
     occupants = int(building.get("occupants", 80))
 
-    raw_stories = int(building.get("stories", 3))
-    stories = max(2, min(5, raw_stories))
-
     footprint = building.get("footprint_m") or []
     if len(footprint) >= 3:
         xs = [float(p[0]) for p in footprint]
@@ -2065,26 +2886,64 @@ def building_footprint_to_spec(building: dict[str, Any]) -> BuildingSpec:
         span_x = max(xs) - min(xs)
         span_z = max(zs) - min(zs)
     else:
-        span_x, span_z = 12.0, 7.0
+        span_x, span_z = 12.0, 10.0
 
-    # Keep bay mesh lean (2x1 / 1x2 / 1x1) so 3D fiber-section OpenSeesPy finishes in < 2.0s
-    major = max(span_x, span_z)
-    minor = min(span_x, span_z)
-    n_major = 2 if major >= 9.0 else 1
-    n_minor = 1
-    bay_major = round(max(4.0, min(6.2, (major * 0.45) / n_major)), 2)
-    bay_minor = round(max(4.0, min(6.0, minor * 0.38)), 2)
-
-    if span_x >= span_z:
-        x_bays = [bay_major] * n_major
-        y_bays = [bay_minor] * n_minor
+    raw_mask = building.get("cell_mask")
+    raw_shape = str(building.get("footprint_shape") or "").strip()
+    if raw_mask is not None:
+        cell_mask: list[list[int]] = [[int(v) for v in row] for row in raw_mask]
+        footprint_shape = raw_shape or "Irregular"
     else:
-        x_bays = [bay_minor] * n_minor
-        y_bays = [bay_major] * n_major
+        footprint_shape = (
+            raw_shape
+            if raw_shape in _SHAPE_CELL_MASKS
+            else _infer_footprint_shape(footprint)
+        )
+        canonical = _SHAPE_CELL_MASKS.get(footprint_shape, _SHAPE_CELL_MASKS["Rect"])
+        cell_mask = [list(row) for row in canonical]
 
-    ground_h = 4.0 if has_open_ground else 3.4
-    upper_h = 3.2
-    story_heights = [ground_h] + [upper_h] * (stories - 1)
+    n_by = max(1, len(cell_mask))
+    n_bx = max(1, len(cell_mask[0]) if cell_mask else 2)
+
+    raw_bw = building.get("bay_w")
+    raw_bd = building.get("bay_d")
+    if raw_bw is not None and raw_bd is not None and float(raw_bw) > 0.5 and float(raw_bd) > 0.5:
+        bay_x = float(raw_bw)
+        bay_y = float(raw_bd)
+    else:
+        bay_x = round(max(3.5, span_x / n_bx), 2)
+        bay_y = round(max(3.5, span_z / n_by), 2)
+
+    x_bays = [bay_x] * n_bx
+    y_bays = [bay_y] * n_by
+
+    active_cells_list = [
+        (iy, ix)
+        for iy in range(n_by)
+        for ix in range(n_bx)
+        if int(cell_mask[iy][ix]) != 0
+    ]
+    active_nodes_set: set[tuple[int, int]] = set()
+    for iy, ix in active_cells_list:
+        active_nodes_set.update(
+            [(ix, iy), (ix + 1, iy), (ix + 1, iy + 1), (ix, iy + 1)]
+        )
+    floor_area = len(active_cells_list) * bay_x * bay_y
+    n_nodes = len(active_nodes_set)
+
+    raw_story_heights = building.get("story_heights")
+    if isinstance(raw_story_heights, (list, tuple)) and len(raw_story_heights) > 0:
+        story_heights = [float(h) for h in raw_story_heights]
+        stories = len(story_heights)
+    else:
+        stories = max(1, int(building.get("stories", 3)))
+        raw_h = building.get("height_m")
+        story_heights = _compute_story_heights(
+            stories,
+            facade_style,
+            has_open_ground,
+            float(raw_h) if raw_h is not None else None,
+        )
 
     if facade_style == "modern_glass":
         col_size = round(min(0.52, 0.38 + 0.025 * stories), 2)
@@ -2112,13 +2971,22 @@ def building_footprint_to_spec(building: dict[str, Any]) -> BuildingSpec:
         rebar_fy = 360000.0
         soft_factor = 0.64 if has_open_ground else 0.85
 
-    floor_area = sum(x_bays) * sum(y_bays)
-    n_nodes = (len(x_bays) + 1) * (len(y_bays) + 1)
     mass_per_node = round(max(10.5, min(18.0, (floor_area * 1.15) / max(n_nodes, 4))), 2)
+
+    origin_city_building_id = (
+        str(building.get("id")).strip() or None
+        if building.get("id") is not None
+        else None
+    )
+    origin_preset_id = (
+        str(building.get("preset_id")).strip() or None
+        if building.get("preset_id") is not None
+        else None
+    )
 
     desc = (
         f"Tier 2 OpenSeesPy Digital Twin synthesized from Tier 1 footprint '{name}' "
-        f"({category}, {stories}F, facade={facade_style}, occupants={occupants}, "
+        f"({category}, {stories}F, shape={footprint_shape}, facade={facade_style}, occupants={occupants}, "
         f"open_ground_floor={has_open_ground}, footprint_span={span_x:.1f}m x {span_z:.1f}m)."
     )
 
@@ -2136,4 +3004,9 @@ def building_footprint_to_spec(building: dict[str, Any]) -> BuildingSpec:
         floor_mass_per_node_t=mass_per_node,
         concrete_fc_kpa=fc_kpa,
         rebar_fy_kpa=rebar_fy,
+        cell_mask=cell_mask,
+        footprint_shape=footprint_shape,
+        facade_style=facade_style,
+        origin_city_building_id=origin_city_building_id,
+        origin_preset_id=origin_preset_id,
     )
