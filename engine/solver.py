@@ -12,6 +12,8 @@ import openseespy.opensees as ops
 
 from engine.archetypes import generate_ground_motion
 from engine.code_audit import compute_code_audit
+from engine.phasing import compute_construction_phasing
+from engine.bcp_hazard import compute_bcp2021_hazard
 from engine.spectrum import compute_response_spectrum, interpolate_sa
 from engine.schemas import (
     BaseIsolationSpec,
@@ -50,7 +52,7 @@ class _MemberRecord:
     ele_tag: int
     i_id: str
     j_id: str
-    kind: Literal["column", "beam", "brace", "damper", "isolator"]
+    kind: Literal["column", "beam", "brace", "damper", "isolator", "infill"]
     story: int
     section_label: str = ""
     section_w_m: float | None = None
@@ -62,6 +64,12 @@ class _MemberRecord:
     length_m: float = 0.0
     eps_y: float = 0.0
     max_demand_ratio: float = 0.0
+    k_id: str = ""
+    l_id: str = ""
+    diag2_len_m: float = 0.0
+    axis: str = ""
+    bay_index: int = 0
+    grid_line: int = 0
 
 
 def _rect_torsion_j(b: float, h: float) -> float:
@@ -486,6 +494,9 @@ def run_simulation(
     site_class: str = "D",
     aftershock: bool = False,
     record_telemetry: bool = True,
+    city_id: str | None = None,
+    risk_category: str = "II",
+    masonry_infill: bool = False,
 ) -> SimulationResult:
     """Build and run a 3D nonlinear OpenSeesPy simulation with multi-tech retrofits and 2D shaking."""
     t_start = time.perf_counter()
@@ -995,6 +1006,95 @@ def run_simulation(
         isolator_cost_usd = isolator_count * ISOLATOR_COST_USD_PER_UNIT
         isolator_carbon_kg = isolator_count * ISOLATOR_CARBON_KG_PER_UNIT
 
+    infill_panel_count = 0
+    if masonry_infill and n_stories >= 2:
+        t_inf = 0.23
+        e_me = 2.2e6
+        e_c = 4700.0 * math.sqrt(building.concrete_fc_kpa / 1000.0) * 1000.0
+        i_col = (building.col_size_m**4) / 12.0
+        infill_mat_tag = 9950
+        ops.uniaxialMaterial("Concrete01", infill_mat_tag, -4000.0, -0.0020, -800.0, -0.0060)
+        infill_ele_tag = 85000
+
+        def _add_infill_bay(
+            story_num: int,
+            axis_name: str,
+            b_idx: int,
+            g_line: int,
+            n_i: int,
+            n_j: int,
+            n_k: int,
+            n_l: int,
+            l_bay: float,
+            h_st: float,
+        ) -> None:
+            nonlocal infill_ele_tag, infill_panel_count
+            r_inf = math.hypot(l_bay, h_st)
+            sin_2theta = (2.0 * h_st * l_bay) / max(r_inf * r_inf, 1e-6)
+            lambda_1 = ((e_me * t_inf * sin_2theta) / max(4.0 * e_c * i_col * h_st, 1e-6)) ** 0.25
+            a_strut = 0.175 * ((lambda_1 * h_st) ** -0.4) * r_inf
+            a_area = max(0.04, min(0.35, a_strut * t_inf))
+
+            ops.element("truss", infill_ele_tag, n_i, n_k, a_area, infill_mat_tag)
+            infill_ele_tag += 1
+            ops.element("truss", infill_ele_tag, n_j, n_l, a_area, infill_mat_tag)
+            infill_ele_tag += 1
+
+            infill_panel_count += 1
+            members.append(
+                _MemberRecord(
+                    elem_id=f"infill_{axis_name}_s{story_num}_g{g_line}_b{b_idx}",
+                    ele_tag=infill_ele_tag - 2,
+                    i_id=f"n{n_i}",
+                    j_id=f"n{n_j}",
+                    k_id=f"n{n_k}",
+                    l_id=f"n{n_l}",
+                    kind="infill",
+                    story=story_num,
+                    axis=axis_name,
+                    bay_index=b_idx,
+                    grid_line=g_line,
+                    length_m=r_inf,
+                    diag2_len_m=r_inf,
+                    section_label=f"9in Brick Infill (w={a_strut:.2f}m, fm=4MPa)",
+                )
+            )
+
+        for story_num in range(2, n_stories + 1):
+            iz_bot = story_num - 1
+            iz_top = story_num
+            h_st = building.story_heights[story_num - 1]
+            # Perimeter X-axis bays (grid_line = 0 and ny - 1)
+            for g_y in sorted({0, ny - 1}):
+                for bx in range(nx - 1):
+                    _add_infill_bay(
+                        story_num,
+                        "X",
+                        bx,
+                        g_y,
+                        node_lookup[(bx, g_y, iz_bot)],
+                        node_lookup[(bx + 1, g_y, iz_bot)],
+                        node_lookup[(bx + 1, g_y, iz_top)],
+                        node_lookup[(bx, g_y, iz_top)],
+                        building.x_bays[bx],
+                        h_st,
+                    )
+            # Perimeter Y-axis bays (grid_line = 0 and nx - 1)
+            for g_x in sorted({0, nx - 1}):
+                for by in range(ny - 1):
+                    _add_infill_bay(
+                        story_num,
+                        "Y",
+                        by,
+                        g_x,
+                        node_lookup[(g_x, by, iz_bot)],
+                        node_lookup[(g_x, by + 1, iz_bot)],
+                        node_lookup[(g_x, by + 1, iz_top)],
+                        node_lookup[(g_x, by, iz_top)],
+                        building.y_bays[by],
+                        h_st,
+                    )
+
     # Static gravity analysis
     ops.timeSeries("Constant", 10)
     ops.pattern("Plain", 10, 10)
@@ -1036,7 +1136,18 @@ def run_simulation(
     # Dynamic seismic excitation (100% / 30% bi-directional rule)
     dt = ground_motion.dt
     _, accel_primary_main = generate_ground_motion(ground_motion, site_class=site_class)
+    bcp_hazard: dict[str, Any] = {}
+    gm_scale_factor = 1.0
+    if city_id:
+        bcp_hazard = compute_bcp2021_hazard(city_id, site_class=site_class, risk_category=risk_category)
+        peak_g = float(np.max(np.abs(accel_primary_main))) / 9.81
+        if peak_g > 1e-9:
+            gm_scale_factor = float(bcp_hazard["design_pga_g"]) / peak_g
+        accel_primary_main = accel_primary_main * gm_scale_factor
+
     response_spectrum = compute_response_spectrum(accel_primary_main / 9.81, dt)
+    if bcp_hazard:
+        response_spectrum["bcp_design_sa_g"] = bcp_hazard["design_spectrum"]["sa_g"]
     sa_at_T1_g = round(interpolate_sa(response_spectrum, t1_sec), 4)
 
     n_main = len(accel_primary_main)
@@ -1046,7 +1157,7 @@ def run_simulation(
     if bidirectional:
         gm_orth = ground_motion.model_copy(update={"seed": ground_motion.seed + 101})
         _, accel_orth_main = generate_ground_motion(gm_orth, site_class=site_class)
-        accel_minor_main = 0.30 * accel_orth_main
+        accel_minor_main = 0.30 * accel_orth_main * gm_scale_factor
     else:
         gm_orth = None
         accel_minor_main = None
@@ -1241,7 +1352,7 @@ def run_simulation(
         # Evaluate member end demands / yielding every 2 steps (0.04s) and on final step
         if step_idx % 2 == 0 or step_idx == n_steps - 1:
             for rec_m in members:
-                if rec_m.kind == "isolator":
+                if rec_m.kind in ("isolator", "infill"):
                     continue
                 if rec_m.kind in ("brace", "damper"):
                     def_val = ops.eleResponse(rec_m.ele_tag, "basicDeformation")
@@ -1325,6 +1436,27 @@ def run_simulation(
                         )
                         strain = abs(l_cur - rec_m.length_m) / max(rec_m.length_m, 1e-6)
                         dcr = strain / 0.001725
+                    elif rec_m.kind == "infill":
+                        ci = node_coords[rec_m.i_id]
+                        cj = node_coords[rec_m.j_id]
+                        ck = node_coords[rec_m.k_id]
+                        cl = node_coords[rec_m.l_id]
+                        di = disp_map[rec_m.i_id]
+                        dj = disp_map[rec_m.j_id]
+                        dk = disp_map[rec_m.k_id]
+                        dl_disp = disp_map[rec_m.l_id]
+                        l_cur_1 = math.dist(
+                            (ci[0] + di[0], ci[1] + di[1], ci[2] + di[2]),
+                            (ck[0] + dk[0], ck[1] + dk[1], ck[2] + dk[2]),
+                        )
+                        l_cur_2 = math.dist(
+                            (cj[0] + dj[0], cj[1] + dj[1], cj[2] + dj[2]),
+                            (cl[0] + dl_disp[0], cl[1] + dl_disp[1], cl[2] + dl_disp[2]),
+                        )
+                        eps1 = max(0.0, (rec_m.length_m - l_cur_1) / max(rec_m.length_m, 1e-6))
+                        eps2 = max(0.0, (rec_m.diag2_len_m - l_cur_2) / max(rec_m.diag2_len_m, 1e-6))
+                        dcr = max(eps1, eps2) / 0.0020
+                        rec_m.max_demand_ratio = max(rec_m.max_demand_ratio, dcr)
                     else:  # damper
                         ci = node_coords[rec_m.i_id]
                         cj = node_coords[rec_m.j_id]
@@ -1377,12 +1509,14 @@ def run_simulation(
     else:
         max_drift_pct = round(max(story_drifts_pct.values(), default=0.0), 4)
         mainshock_max_drift_pct = max_drift_pct
-    passes_code = converged and (max_drift_pct <= BCP_2021_DRIFT_LIMIT_PCT)
+    drift_limit_pct = float(bcp_hazard["allowable_drift_pct"]) if bcp_hazard else BCP_2021_DRIFT_LIMIT_PCT
+    passes_code = converged and (max_drift_pct <= drift_limit_pct)
     torsional_irregularity = max_torsion_ratio > 1.20
 
     max_ductility = max((m.max_demand_ratio for m in members), default=0.0)
     plastic_hinge_elements: list[dict[str, Any]] = []
     static_members: list[dict[str, Any]] = []
+    crushed_infill_panels = 0
 
     for m in members:
         yielded = (m.max_demand_ratio >= 1.0) if m.kind != "damper" else False
@@ -1396,6 +1530,16 @@ def run_simulation(
             "section_label": m.section_label,
             "demand_ratio": round(m.max_demand_ratio, 3),
         }
+        if m.kind == "infill":
+            crushed = m.max_demand_ratio > 1.0
+            if crushed:
+                crushed_infill_panels += 1
+            entry["k"] = m.k_id
+            entry["l"] = m.l_id
+            entry["axis"] = m.axis
+            entry["bay_index"] = m.bay_index
+            entry["grid_line"] = m.grid_line
+            entry["crushed"] = crushed
         if m.jacketed:
             entry["jacketed"] = True
         if m.section_w_m is not None:
@@ -1451,7 +1595,14 @@ def run_simulation(
         peak_footing_uplift_kn=peak_footing_uplift_kn,
         max_drift_pct=max_drift_pct,
         record_members=members,
+        bcp_hazard=bcp_hazard,
+        max_torsion_ratio=max_torsion_ratio,
+        allowable_drift_pct=drift_limit_pct,
+        base_isolated=is_isolated,
+        peak_isolator_disp_mm=peak_isolator_disp_mm,
     )
+
+    phasing_schedule = compute_construction_phasing(building, retrofit_plan)
 
     return SimulationResult(
         archetype_id=building.id or building.name,
@@ -1460,7 +1611,7 @@ def run_simulation(
         convergence_recoveries=convergence_recoveries,
         runtime_sec=runtime_sec,
         T1_sec=round(t1_sec, 4),
-        code_limit_drift_pct=BCP_2021_DRIFT_LIMIT_PCT,
+        code_limit_drift_pct=drift_limit_pct,
         max_drift_pct=max_drift_pct,
         passes_code=passes_code,
         story_drifts_pct=story_drifts_rounded,
@@ -1492,6 +1643,13 @@ def run_simulation(
         isolator_count=isolator_count,
         peak_isolator_disp_mm=round(peak_isolator_disp_mm, 2),
         code_audit=code_audit,
+        city_id=city_id,
+        risk_category=risk_category,
+        bcp_hazard=bcp_hazard,
+        masonry_infill_enabled=masonry_infill,
+        infill_panel_count=infill_panel_count,
+        crushed_infill_panels=crushed_infill_panels,
+        phasing_schedule=phasing_schedule,
         telemetry={
             "nodes": static_nodes,
             "members": static_members,

@@ -228,3 +228,10 @@ class SimulationResult(BaseModel):
     peak_isolator_disp_mm: float = 0.0
     isolation_shear_reduction_pct: float = 0.0
     code_audit: dict[str, Any] = Field(default_factory=dict)
+    city_id: str | None = None
+    risk_category: str = "II"
+    bcp_hazard: dict[str, Any] = Field(default_factory=dict)
+    masonry_infill_enabled: bool = False
+    infill_panel_count: int = 0
+    crushed_infill_panels: int = 0
+    phasing_schedule: dict[str, Any] = Field(default_factory=dict)

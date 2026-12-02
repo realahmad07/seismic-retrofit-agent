@@ -7,6 +7,11 @@ from engine.archetypes import (
     get_archetype,
     get_ground_motion,
 )
+from engine.bcp_hazard import (
+    PAKISTAN_CITIES,
+    RISK_CATEGORIES,
+    compute_bcp2021_hazard,
+)
 from engine.fragility import run_parallel_fragility_analysis
 from engine.pushover import run_comparative_pushover, run_pushover_analysis
 from engine.ifc_exporter import export_retrofitted_ifc
@@ -14,6 +19,7 @@ from engine.ifc_generator import generate_ifc_from_spec, generate_sample_ifc
 from engine.ifc_parser import parse_ifc_to_building_spec
 from engine.vision_twin import analyze_building_photo
 from engine.pdf_report import generate_engineering_dossier_pdf
+from engine.phasing import compute_construction_phasing
 from engine.schemas import (
     BraceSpec,
     BuildingSpec,
@@ -29,6 +35,8 @@ from engine.solver import add_steel_braces, add_viscous_dampers, run_simulation
 __all__ = [
     "ARCHETYPES",
     "GROUND_MOTIONS",
+    "PAKISTAN_CITIES",
+    "RISK_CATEGORIES",
     "BraceSpec",
     "BuildingSpec",
     "ColumnJacketSpec",
@@ -40,6 +48,8 @@ __all__ = [
     "add_steel_braces",
     "add_viscous_dampers",
     "analyze_building_photo",
+    "compute_bcp2021_hazard",
+    "compute_construction_phasing",
     "export_retrofitted_ifc",
     "generate_engineering_dossier_pdf",
     "generate_ground_motion",
