@@ -21,6 +21,11 @@ def compute_code_audit(
     peak_footing_uplift_kn: float,
     max_drift_pct: float,
     record_members: list[Any],
+    bcp_hazard: dict[str, Any] | None = None,
+    max_torsion_ratio: float = 1.0,
+    allowable_drift_pct: float = 2.0,
+    base_isolated: bool = False,
+    peak_isolator_disp_mm: float = 0.0,
 ) -> dict[str, Any]:
     """Compute preliminary ACI 318 / BCP-2021 / AISC 360 code audit metrics."""
     stories = int(getattr(building, "stories", 1))
@@ -143,6 +148,113 @@ def compute_code_audit(
     canonical = json.dumps(hash_payload, sort_keys=True, separators=(",", ":"))
     audit_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
+    # 7. Structured Code Clauses
+    is_isolated = bool(base_isolated or (base_isolation is not None and getattr(base_isolation, "enabled", True)))
+    sdc = (bcp_hazard or {}).get("seismic_design_category", "D")
+    sds = (bcp_hazard or {}).get("sds_g", None)
+    sds_str = f"Sds={sds:.3f}g, SDC {sdc}" if isinstance(sds, (int, float)) else f"SDC {sdc}"
+
+    clauses: list[dict[str, Any]] = [
+        {
+            "code_ref": "BCP-2021 §1613.2",
+            "standard": "BCP-2021",
+            "title": "Seismic Hazard & Design Category",
+            "formula_summary": "Sds = (2/3) * Fa * Ss; Sd1 = (2/3) * Fv * S1",
+            "measured_value": sds_str,
+            "limit_value": "Site-specific hazard spectrum",
+            "status": "PASS",
+            "engineer_note": "Design spectral parameters established per BCP-2021.",
+        },
+        {
+            "code_ref": "ASCE 7 §12.12.1",
+            "standard": "ASCE 7",
+            "title": "Story Drift Limit",
+            "formula_summary": "Delta_max <= Delta_a (allowable interstory drift)",
+            "measured_value": f"{round(float(max_drift_pct), 3)}%",
+            "limit_value": f"<= {round(float(allowable_drift_pct), 2)}%",
+            "status": "PASS" if float(max_drift_pct) <= float(allowable_drift_pct) else "FAIL",
+            "engineer_note": "Peak interstory drift ratio across all stories.",
+        },
+        {
+            "code_ref": "ASCE 7 Table 12.3-1",
+            "standard": "ASCE 7",
+            "title": "Torsional Irregularity",
+            "formula_summary": "delta_max / delta_avg <= 1.20 (regular) / 1.40 (extreme)",
+            "measured_value": f"{round(float(max_torsion_ratio), 3)}",
+            "limit_value": "<= 1.20",
+            "status": "PASS" if float(max_torsion_ratio) <= 1.20 else ("WARN" if float(max_torsion_ratio) <= 1.40 else "FAIL"),
+            "engineer_note": "Plan torsional amplification check.",
+        },
+        {
+            "code_ref": "ACI 318 §18.7.3",
+            "standard": "ACI 318",
+            "title": "Strong-Column / Weak-Beam (SCWB)",
+            "formula_summary": "sum(M_nc) / sum(M_nb) >= 1.20",
+            "measured_value": f"{round(scwb_ratio, 3)}",
+            "limit_value": ">= 1.20",
+            "status": "PASS" if scwb_ok else "FAIL",
+            "engineer_note": "Prevents soft-story column hinging mechanism.",
+        },
+        {
+            "code_ref": "ACI 318 §18.7.5",
+            "standard": "ACI 318",
+            "title": "Column Axial Load Ratio",
+            "formula_summary": "P_u / (A_g * f'c) <= 0.40",
+            "measured_value": f"{round(max_axial_ratio, 3)}",
+            "limit_value": "<= 0.40",
+            "status": "PASS" if axial_ok else "FAIL",
+            "engineer_note": "Limits gravity axial compression for ductile behavior.",
+        },
+        {
+            "code_ref": "ACI 318 §18.7.6",
+            "standard": "ACI 318",
+            "title": "Column Shear Capacity",
+            "formula_summary": "V_u / (phi * V_n) <= 1.00",
+            "measured_value": f"{round(max_shear_dcr, 3)}",
+            "limit_value": "<= 1.00",
+            "status": "PASS" if shear_ok else "FAIL",
+            "engineer_note": "Checks column shear demand-to-capacity ratio.",
+        },
+        {
+            "code_ref": "ASCE 7 §12.13",
+            "standard": "ASCE 7",
+            "title": "Foundation Footing Uplift",
+            "formula_summary": "T_uplift <= 5.0 kN (unanchored threshold)",
+            "measured_value": f"{uplift_kn} kN",
+            "limit_value": "<= 5.0 kN",
+            "status": "WARN" if uplift_warning else "PASS",
+            "engineer_note": "Tension anchors or grade beams required if uplift > 5 kN.",
+        },
+    ]
+
+    if braces:
+        clauses.append(
+            {
+                "code_ref": "AISC 341 §F2",
+                "standard": "AISC 341",
+                "title": "Braced Frame Slenderness",
+                "formula_summary": "KL / r <= 200",
+                "measured_value": f"{round(max_kl_r, 2)}",
+                "limit_value": "<= 200",
+                "status": "PASS" if slenderness_ok else "FAIL",
+                "engineer_note": f"Evaluated across {len(brace_matches)} steel brace(s).",
+            }
+        )
+
+    if is_isolated:
+        clauses.append(
+            {
+                "code_ref": "ASCE 7 §17.5",
+                "standard": "ASCE 7",
+                "title": "Base Isolator Displacement Capacity",
+                "formula_summary": "D_M <= 300 mm (typical LRB/FPS moat clearance)",
+                "measured_value": f"{round(float(peak_isolator_disp_mm), 2)} mm",
+                "limit_value": "<= 300.0 mm",
+                "status": "PASS" if float(peak_isolator_disp_mm) <= 300.0 else "FAIL",
+                "engineer_note": "Maximum horizontal isolator displacement demand.",
+            }
+        )
+
     return {
         "scwb_ratio": round(scwb_ratio, 3),
         "scwb_ok": scwb_ok,
@@ -157,4 +269,5 @@ def compute_code_audit(
         "slenderness_ok": slenderness_ok,
         "audit_hash": audit_hash,
         "status_notice": STATUS_NOTICE,
+        "clauses": clauses,
     }
