@@ -320,18 +320,34 @@
       document.getElementById('btn-en').addEventListener('click', () => setLang('en'));
       document.getElementById('btn-ur').addEventListener('click', () => setLang('ur'));
 
-      document.querySelectorAll('[data-action]').forEach((btn) => {
+      const modal = document.getElementById('launch-modal');
+      const closeModal = () => modal.classList.add('hidden');
+
+      document.querySelectorAll('\[data-action\]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          const action = btn.getAttribute('data-action');
-          const lang = document.documentElement.lang || "en";
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage({ type: 'SEISMICGUARD_LAUNCH', action, lang }, '*');
-          } else {
-            window.location.href = action === 'triage' ? '/?app=1&view=triage' : '/?app=1';
-          }
+          const act = btn.getAttribute('data-action');
+          document.getElementById('modal-ok').setAttribute('data-target-action', act);
+          modal.classList.remove('hidden');
         });
       });
+
+      // The actual continue with google button
+      document.getElementById('modal-ok').addEventListener('click', (e) => {
+        const action = e.currentTarget.getAttribute('data-target-action');
+        const lang = document.documentElement.lang || "en";
+        closeModal();
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'SEISMICGUARD_LAUNCH', action, lang }, '*');
+        } else {
+          window.location.href = action === 'triage' ? '/?app=1&view=triage' : '/?app=1';
+        }
+      });
+
+      modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+      window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
     })();
   </script>
 </body>
 </html>
+
+
