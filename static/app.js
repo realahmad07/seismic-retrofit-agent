@@ -51,9 +51,8 @@ function handleLandingPage() {
   if (!landingFrame) return;
 
   const params = new URLSearchParams(window.location.search);
-  const enteredApp = sessionStorage.getItem("sg_entered_app");
 
-  if (params.get("app") === "1" || enteredApp === "1") {
+  if (params.get("app") === "1") {
     landingFrame.style.display = "none";
     if (params.get("view") === "triage") {
       document.getElementById("btn-ws-district").click();
@@ -62,7 +61,9 @@ function handleLandingPage() {
 
   window.addEventListener("message", (event) => {
     if (event.data && event.data.type === "SEISMICGUARD_LAUNCH") {
-      sessionStorage.setItem("sg_entered_app", "1");
+      if (event.data.auth && window.SGAuth && window.SGAuth.applyGoogleAuth) {
+        window.SGAuth.applyGoogleAuth(event.data.auth);
+      }
       landingFrame.style.opacity = "0";
       setTimeout(() => {
         landingFrame.style.display = "none";
@@ -72,11 +73,8 @@ function handleLandingPage() {
       if (event.data.action === "triage") {
         document.getElementById("btn-ws-district").click();
       }
-      if (event.data.lang === "ur" && window.SG_I18N && window.SG_I18N.toggleUrdu) {
-        if (!document.body.classList.contains("rtl-mode")) {
-          document.getElementById("tgl-urdu").checked = true;
-          window.SG_I18N.toggleUrdu(true);
-        }
+      if (event.data.lang === "ur" && window.SGI18n && window.SGI18n.setLang) {
+        window.SGI18n.setLang("ur");
       }
     }
   });
@@ -84,9 +82,7 @@ function handleLandingPage() {
   const logoBack = document.getElementById("logo-back-to-landing");
   if (logoBack) {
     logoBack.addEventListener("click", () => {
-      sessionStorage.removeItem("sg_entered_app");
       landingFrame.style.display = "block";
-      // force reflow
       void landingFrame.offsetWidth;
       landingFrame.style.opacity = "1";
     });

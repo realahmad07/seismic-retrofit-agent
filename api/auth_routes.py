@@ -8,8 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from engine.auth_rbac import (
+    _public_user,
     approve_session_review,
     authenticate_user,
+    create_access_token,
     create_design_version,
     diff_design_versions,
     get_optional_user,
@@ -18,6 +20,7 @@ from engine.auth_rbac import (
     require_roles,
     submit_session_for_review,
 )
+from agent.store import run_store
 
 router = APIRouter(tags=["auth-rbac-workflow"])
 
@@ -33,6 +36,12 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3)
     password: str = Field(..., min_length=1)
+
+
+class GoogleSignInRequest(BaseModel):
+    email: str = Field(default="google.engineer@gmail.com")
+    full_name: str = Field(default="Google Verified Engineer")
+    role: str = Field(default="engineer")
 
 
 class CreateVersionRequest(BaseModel):
@@ -76,6 +85,33 @@ def api_auth_login(req: LoginRequest) -> dict[str, Any]:
         return authenticate_user(email=req.email, password=req.password)
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+
+@router.post("/api/auth/google")
+def api_auth_google(req: GoogleSignInRequest | None = None) -> dict[str, Any]:
+    """Simulated Google SSO sign-in backed by SQLite user persistence & HS256 JWT token."""
+    payload = req or GoogleSignInRequest()
+    norm_email = (payload.email or "google.engineer@gmail.com").strip().lower()
+    existing = run_store.get_user_by_email(norm_email)
+    if existing is not None:
+        pub = _public_user(existing)
+        tok = create_access_token(pub)
+        return {
+            "token": tok,
+            "access_token": tok,
+            "token_type": "bearer",
+            "provider": "google",
+            "user": pub,
+        }
+    res = register_user(
+        email=norm_email,
+        password="google-sso-verified-session",
+        full_name=payload.full_name or "Google Verified Engineer",
+        role=payload.role if payload.role in {"engineer", "reviewer", "municipality", "admin"} else "engineer",
+        pec_license="PEC-CIVIL-GSSO",
+    )
+    res["provider"] = "google"
+    return res
 
 
 @router.get("/api/auth/me")

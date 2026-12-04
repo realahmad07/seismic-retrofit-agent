@@ -88,6 +88,27 @@
     } catch (e) { setAuthMsg(e.message, true); }
   }
 
+  async function submitGoogleAuth() {
+    try {
+      setAuthMsg("Signing in with Google...", false);
+      var data = await api("POST", "/api/auth/google", {
+        email: "google.engineer@gmail.com",
+        full_name: "Google Verified Engineer",
+        role: "engineer",
+      });
+      applyGoogleAuth(data);
+      show("auth-modal", false);
+      setAuthMsg("");
+    } catch (e) { setAuthMsg(e.message, true); }
+  }
+
+  function applyGoogleAuth(data) {
+    if (!data) return;
+    if (data.token || data.access_token) setToken(data.token || data.access_token);
+    if (data.user) user = data.user;
+    renderPill();
+  }
+
   function onAuthButton() {
     if (user) { setToken(""); user = null; renderPill(); }
     else show("auth-modal", true);
@@ -209,6 +230,7 @@
 
   function init() {
     on("btn-auth", "click", onAuthButton);
+    on("btn-auth-google", "click", submitGoogleAuth);
     on("btn-auth-login", "click", function () { submitAuth("login"); });
     on("btn-auth-register", "click", function () { submitAuth("register"); });
     on("btn-close-auth", "click", function () { show("auth-modal", false); });
@@ -234,6 +256,7 @@
   window.SGAuth = {
     getToken: getToken,
     getUser: function () { return user; },
+    applyGoogleAuth: applyGoogleAuth,
     submitJob: submitJob,
     refreshJobs: refreshJobs,
     refreshVersions: refreshVersions,
