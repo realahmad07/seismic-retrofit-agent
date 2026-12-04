@@ -92,9 +92,24 @@ html, body {
 .viewport-toolbar {
   position: fixed;
   top: 72px;
-  left: 324px;
+  left: 272px; /* Updated for new left rail width */
   z-index: 22;
   padding: 4px;
+  display: flex;
+  height: 36px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+}
+.viewport-toolbar .seg-btn {
+  font-size: 11px;
+}
+.viewport-toolbar .heatmap-toggle {
+  font-size: 11px;
+}
+.viewport-toolbar label {
+  font-size: 11px;
 }
 
 .segmented-inline {
@@ -160,14 +175,14 @@ html, body {
 .top-header {
   position: fixed;
   top: 12px;
-  left: 324px;
-  right: 12px;
-  height: 48px;
-  padding: 0 14px;
+  left: 272px;
+  right: 298px; /* 286+12 */
+  height: 44px;
+  padding: 0 10px;
   z-index: 25;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 6px;
 }
 
 .header-left {
@@ -269,7 +284,7 @@ html, body {
   top: 12px;
   left: 12px;
   bottom: 12px;
-  width: 300px;
+  width: 248px;
   overflow-y: auto;
 }
 
@@ -277,7 +292,7 @@ html, body {
   top: 72px;
   right: 12px;
   bottom: 12px;
-  width: 344px;
+  width: 286px;
   overflow: hidden;
 }
 
@@ -791,21 +806,19 @@ html, body {
 .bottom-dock-wrap {
   position: fixed;
   bottom: 12px;
-  left: 324px;
-  right: 368px;
+  left: 272px;
+  right: 310px;
   z-index: 22;
-  display: flex;
-  justify-content: center;
   pointer-events: none;
 }
 
 .bottom-dock {
   pointer-events: auto;
   width: min(680px, 100%);
-  padding: 9px 12px;
+  padding: 5px 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 
 .compare-bar { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
@@ -835,9 +848,11 @@ html, body {
   background: var(--surface);
   color: var(--ink);
   border-radius: 4px;
-  padding: 5px 11px;
-  font-size: 11.5px;
-  font-weight: 600;
+  height: 26px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
 }
 
@@ -916,9 +931,26 @@ html, body {
 
 /* Step 10A: Stress Heatmap Toggle, Modal Selector Strip, FEA Legend & Seismograph Upload */
 .viewport-toolbar {
+  position: fixed;
+  top: 72px;
+  left: 272px; /* Updated for new left rail width */
+  z-index: 22;
+  padding: 4px;
   display: flex;
+  height: 36px;
+  flex-wrap: nowrap;
+  gap: 6px;
   align-items: center;
-  gap: 8px;
+  font-size: 11px;
+}
+.viewport-toolbar .seg-btn {
+  font-size: 11px;
+}
+.viewport-toolbar .heatmap-toggle {
+  font-size: 11px;
+}
+.viewport-toolbar label {
+  font-size: 11px;
 }
 
 .heatmap-toggle {
@@ -984,15 +1016,31 @@ html, body {
 
 .fea-stress-legend {
   position: fixed;
-  right: 376px;
-  bottom: 98px;
+  bottom: 56px;
+  left: 272px;
   z-index: 21;
-  width: 214px;
-  padding: 7px 10px;
-  border-radius: 4px;
+}
+.compact-legend {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  padding: 4px 8px;
+  font-size: 9.5px;
+  opacity: 0.92;
+  gap: 8px;
+  flex-direction: row;
+}
+.compact-legend .fea-legend-title {
+  margin: 0;
+}
+.compact-legend .fea-legend-bar {
+  height: 6px;
+  width: 80px;
+  margin: 0;
+}
+.compact-legend .fea-legend-ticks {
+  display: flex;
+  gap: 8px;
+  margin: 0;
 }
 
 .fea-legend-title {
@@ -1057,14 +1105,15 @@ html, body {
 .bay-sandbox-bar {
   position: fixed;
   top: 112px;
-  left: 324px;
+  left: 272px;
   z-index: 22;
-  max-width: calc(100vw - 696px);
-  padding: 8px 10px;
+  max-width: calc(100vw - 570px);
+  padding: 6px 8px;
   border-radius: 4px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
+  background: rgba(248, 249, 251, 0.85); /* translucent */
 }
 
 .bay-sandbox-row {
@@ -1072,7 +1121,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .bay-tool-group {
@@ -1973,7 +2022,7 @@ html, body {
   top: 12px;
   left: 12px;
   bottom: 12px;
-  width: 300px;
+  width: 248px;
   overflow-y: auto;
 }
 
@@ -1981,7 +2030,7 @@ html, body {
   top: 122px;
   right: 12px;
   bottom: 12px;
-  width: 322px;
+  width: 286px;
   overflow-y: auto;
 }
 
@@ -2043,10 +2092,10 @@ html, body {
   background: var(--surface);
   border: 1px solid var(--border-control);
   border-radius: 4px;
-  padding: 7px 8px;
+  padding: 5px 6px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 1px;
 }
 
 .cm-kpi-v {
@@ -2141,8 +2190,26 @@ html, body {
    ========================================================================== */
 
 .viewport-toolbar {
-  max-width: calc(100vw - 692px);
-  flex-wrap: wrap;
+  position: fixed;
+  top: 72px;
+  left: 272px; /* Updated for new left rail width */
+  z-index: 22;
+  padding: 4px;
+  display: flex;
+  height: 36px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 11px;
+}
+.viewport-toolbar .seg-btn {
+  font-size: 11px;
+}
+.viewport-toolbar .heatmap-toggle {
+  font-size: 11px;
+}
+.viewport-toolbar label {
+  font-size: 11px;
 }
 
 .xray-control {
@@ -2420,3 +2487,71 @@ html[dir="rtl"] .header-center { text-align: center; }
 #auth-pill, #pec-stamp-badge { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 1500px) { .brand-sub { display: none; } }
+
+/* Top Header Dropdown */
+.header-dropdown {
+  position: relative;
+  display: inline-block;
+}
+.header-dropdown .dropdown-toggle {
+  font-size: 11px;
+}
+.header-dropdown .dropdown-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+  min-width: 120px;
+  z-index: 30;
+  padding: 4px 0;
+}
+.header-dropdown:hover .dropdown-menu {
+  display: block;
+}
+.dropdown-item {
+  display: block;
+  width: 100%;
+  padding: 6px 12px;
+  text-align: left;
+  background: none;
+  border: none;
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--ink);
+}
+.dropdown-item:hover {
+  background: var(--surface-recessed);
+}
+
+/* Side Rail Toggles */
+.rail-toggle-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 32px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  z-index: 10;
+  border-radius: 3px;
+}
+.left-toggle {
+  right: -16px;
+  border-radius: 0 3px 3px 0;
+}
+.right-toggle {
+  left: -16px;
+  border-radius: 3px 0 0 3px;
+}
+
+/* 7. Zero border-radius 4px */

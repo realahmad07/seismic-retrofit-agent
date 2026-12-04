@@ -717,10 +717,11 @@ export function frameBuildingCamera(isSplitMode = state.viewMode === "split") {
   if (isSplitMode) {
     dist *= 1.48;
   } else {
-    dist *= 1.15;
+    dist *= 1.35;
   }
 
-  controls.target.set(center.x, center.y * 0.94, center.z);
+  const totalHeight = currentFrameBounds.box.max.y - currentFrameBounds.box.min.y;
+  controls.target.set(center.x, totalHeight * 0.48, center.z);
   const dir = new THREE.Vector3(1.18, 0.76, 1.28).normalize();
   camera.position.copy(controls.target).addScaledVector(dir, dist);
   camera.near = Math.max(0.1, dist / 50);
@@ -2462,6 +2463,12 @@ function updateTimeReadout() {
 }
 
 function appendTrace(kind, text, agentAuthor = null) {
+  if (kind === "error" && typeof text === "string" && text.includes("Failed to fetch")) {
+    const last = el.traceLog.lastElementChild;
+    if (last && last.classList.contains("error") && last.textContent.includes("Failed to fetch")) {
+      return;
+    }
+  }
   if (el.traceLog.querySelector(".empty-hint")) {
     el.traceLog.innerHTML = "";
   }
@@ -2518,7 +2525,18 @@ function gatherConstraints() {
   };
 }
 
+function clearStaleFetchErrors() {
+  if (!el.traceLog) return;
+  const nodes = el.traceLog.querySelectorAll(".trace-entry.error");
+  nodes.forEach(n => {
+    if (n.textContent.includes("Failed to fetch")) {
+      n.remove();
+    }
+  });
+}
+
 async function loadSessionDetail(sessionId) {
+  clearStaleFetchErrors();
   const detailResp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
   if (!detailResp.ok) return;
   const detail = await detailResp.json();
@@ -2704,6 +2722,7 @@ async function handleSamplePhoto() {
 }
 
 async function runQuickCompare(overrideSource = null) {
+  clearStaleFetchErrors();
   const srcType = overrideSource?.sourceType || state.sourceType;
   const srcId = overrideSource?.sourceIdOrPath || (srcType === "archetype" ? el.selectArchetype.value : state.uploadedIfcPath);
   if (!srcId) {
@@ -2790,6 +2809,7 @@ async function loadSampleIfc() {
 }
 
 function launchAutonomousAgent() {
+  clearStaleFetchErrors();
   const sourceIdOrPath = state.sourceType === "archetype" ? el.selectArchetype.value : state.uploadedIfcPath;
   if (!sourceIdOrPath) {
     appendTrace("error", "Upload an .ifc file, photo, or load the sample IFC4 first.");
@@ -3977,6 +3997,20 @@ el.btnBayEditor?.addEventListener("click", () => {
   setBayEditorActive(!state.bayEditorActive);
 });
 
+const btnCollapseLeft = document.getElementById("btn-collapse-left");
+const cmLeftRail = document.getElementById("cm-left-rail");
+btnCollapseLeft?.addEventListener("click", () => {
+  cmLeftRail?.classList.toggle("collapsed");
+  window.dispatchEvent(new Event("resize"));
+});
+
+const btnCollapseRight = document.getElementById("btn-collapse-right");
+const cmRightRail = document.getElementById("cm-right-rail");
+btnCollapseRight?.addEventListener("click", () => {
+  cmRightRail?.classList.toggle("collapsed");
+  window.dispatchEvent(new Event("resize"));
+});
+
 el.btnViewSingle?.addEventListener("click", () => {
   if (state.bayEditorActive) setBayEditorActive(false);
 });
@@ -4750,6 +4784,7 @@ el.selectRiskCategory?.addEventListener("change", () => updateBcpHazardReadout(f
 el.selectSiteClass?.addEventListener("change", () => updateBcpHazardReadout(false));
 
 async function init() {
+  setBayEditorActive(false);
   updateSliderFill(el.scrubber);
   updateSliderFill(el.scaleSlider);
   if (el.inpFacadeXray) {

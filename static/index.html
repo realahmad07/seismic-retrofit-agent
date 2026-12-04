@@ -41,7 +41,7 @@
     </div>
     <button id="btn-stress-heatmap" class="heatmap-toggle active" type="button" title="Toggle live 3D member stress heatmap">Stress Heatmap</button>
     <button id="btn-bay-editor" class="heatmap-toggle" type="button" title="Toggle 3D Bay Click-to-Edit Sandbox">Bay Editor</button>
-    <label class="xray-control" title="Exterior Facade X-Ray Opacity"><span class="mono-xs">X-Ray</span><input id="inp-facade-xray" class="cad-slider" type="range" min="0" max="100" value="25" style="width:68px;" /><span id="val-facade-xray" class="mono-xs">25%</span></label>
+    <label class="xray-control" title="Exterior Facade X-Ray Opacity"><span class="mono-xs">X-Ray</span><input id="inp-facade-xray" class="cad-slider" type="range" min="0" max="100" value="25" style="width:60px;" /><span id="val-facade-xray" class="mono-xs">25%</span></label>
   </div>
 
   <!-- Floating Bay Hover Tooltip (3D Bay Click-to-Edit) -->
@@ -98,7 +98,7 @@
   </div>
 
   <!-- Floating FEA Stress Scale Legend (bottom-right of 3D viewport) -->
-  <div id="fea-stress-legend" class="fea-stress-legend hud-panel">
+  <div id="fea-stress-legend" class="fea-stress-legend hud-panel compact-legend">
     <div class="fea-legend-title">FEA STRESS (DCR)</div>
     <div class="fea-legend-bar"></div>
     <div class="fea-legend-ticks mono-xs">
@@ -244,43 +244,38 @@
         </select>
       </div>
       <div id="bcp-hazard-readout" class="meta-box mono-xs hidden"></div>
-      <div style="margin-top:8px;">
-        <label class="checkbox-row">
-          <input id="chk-aftershock" type="checkbox" />
-          <span>Include Major Aftershock (Cumulative Damage)</span>
-        </label>
       </div>
-      <div style="margin-top:6px;">
-        <label class="checkbox-row">
-          <input id="chk-masonry-infill" type="checkbox" />
-          <span>Upper-Story Brick Masonry Infill (FEMA 356)</span>
-        </label>
-      </div>
-    </div>
-
-    <details class="rail-section constraints-details" open>
-      <summary class="section-label constraints-summary">ARCHITECTURAL CONSTRAINTS</summary>
-      <div class="constraints-body">
-        <label class="checkbox-row">
-          <input id="chk-no-s1-braces" type="checkbox" />
-          <span>Keep Ground Floor Open (No S1 Braces)</span>
-        </label>
-        <div class="segmented" style="margin-bottom:7px;">
-          <button id="btn-target-20" class="seg-btn active" type="button">2.0% Life Safety</button>
-          <button id="btn-target-10" class="seg-btn" type="button">1.0% Imm. Occ.</button>
-        </div>
-        <div class="constraint-inputs">
-          <label class="mini-field">
-            <span class="mono-xs muted">Max Budget ($)</span>
-            <input id="inp-max-budget" class="hud-input mono-xs" type="number" min="0" step="500" placeholder="Optional" />
+      <details class="rail-section cad-accordion" open>
+        <summary class="section-label constraints-summary">Constraints & Modeling Options</summary>
+        <div class="constraints-body">
+          <label class="checkbox-row">
+            <input id="chk-aftershock" type="checkbox" />
+            <span>Include Major Aftershock (Cumulative Damage)</span>
           </label>
-          <label class="mini-field">
-            <span class="mono-xs muted">Shear Cap (x Base)</span>
-            <input id="inp-shear-cap" class="hud-input mono-xs" type="number" min="0.5" step="0.1" placeholder="Optional" />
+          <label class="checkbox-row">
+            <input id="chk-masonry-infill" type="checkbox" />
+            <span>Upper-Story Brick Masonry Infill (FEMA 356)</span>
           </label>
+          <label class="checkbox-row">
+            <input id="chk-no-s1-braces" type="checkbox" />
+            <span>Keep Ground Floor Open (No S1 Braces)</span>
+          </label>
+          <div class="segmented" style="margin-bottom:7px;">
+            <button id="btn-target-20" class="seg-btn active" type="button">2.0% Life Safety</button>
+            <button id="btn-target-10" class="seg-btn" type="button">1.0% Imm. Occ.</button>
+          </div>
+          <div class="constraint-grid">
+            <label class="mini-field">
+              <span class="mono-xs muted">Max Budget ($)</span>
+              <input id="inp-max-budget" class="hud-input mono-xs" type="number" min="0" step="500" placeholder="Optional" />
+            </label>
+            <label class="mini-field">
+              <span class="mono-xs muted">Shear Cap (x Base)</span>
+              <input id="inp-shear-cap" class="hud-input mono-xs" type="number" min="0.5" step="0.1" placeholder="Optional" />
+            </label>
+          </div>
         </div>
-      </div>
-    </details>
+      </details>
 
     <div class="rail-section action-stack">
       <button id="btn-launch-agent" class="btn btn-primary" type="button">
@@ -757,6 +752,7 @@
 
     <!-- Left Control Rail -->
     <aside id="cm-left-rail" class="cm-rail cm-left-rail hud-panel custom-scroll">
+    <button id="btn-collapse-left" class="rail-toggle-btn left-toggle" type="button">‹</button>
       <div class="rail-section">
         <div class="section-header">
           <span class="section-label">TIER 1 CITY TRIAGE</span>
@@ -825,6 +821,7 @@
 
     <!-- Right Inspector Rail -->
     <aside id="cm-right-rail" class="cm-rail cm-right-rail hud-panel custom-scroll">
+    <button id="btn-collapse-right" class="rail-toggle-btn right-toggle" type="button">›</button>
       <div class="rail-section">
         <div class="section-header">
           <span class="section-label">BUILDING INSPECTOR</span>
