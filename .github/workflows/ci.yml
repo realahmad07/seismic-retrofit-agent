@@ -1,0 +1,59 @@
+name: SeismicGuard CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  backend-and-frontend-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest httpx
+
+      - name: Verify frontend JavaScript syntax (node --check)
+        run: |
+          node --check static/app.js
+          for f in static/js/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: MCP JSON-RPC schema & stdio smoke check
+        run: |
+          python -c "
+          import json, subprocess, sys
+          req = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}) + '\n'
+          proc = subprocess.run([sys.executable, 'mcp_server.py'], input=req, text=True, capture_output=True, check=True)
+          resp = json.loads(proc.stdout.strip().splitlines()[0])
+          tools = resp['result']['tools']
+          assert len(tools) >= 9, f'Expected >=9 MCP tools, got {len(tools)}'
+          print('MCP stdio smoke check OK:', [t['name'] for t in tools])
+          "
+
+      - name: Run SeismicGuard full pytest & script verification suite
+        run: |
+          python test_engine.py
+          python test_ifc.py
+          pytest -q tests/ test_api.py test_step6.py test_step7.py test_step8.py test_step9a.py test_step9b.py test_step9c.py test_step9d.py test_step10a.py test_step10b.py test_step10c.py test_step11a.py test_step11b.py test_step11c.py test_step12.py test_step13a.py test_step13b.py test_step15.py test_step16.py

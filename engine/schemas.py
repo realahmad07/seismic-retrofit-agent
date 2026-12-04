@@ -158,6 +158,112 @@ class BaseIsolationSpec(BaseModel):
     isolator_height_m: float = Field(default=0.35, gt=0.1, le=1.0)
 
 
+class FRPWrapSpec(BaseModel):
+    """Specification for CFRP/GFRP fiber-reinforced polymer column wrapping on a target story."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    layers: int = Field(default=2, ge=1, le=20, description="Number of FRP fabric plies/layers")
+    fiber_type: Literal["CFRP", "GFRP"] = Field(
+        default="CFRP", description="Fiber polymer composite type"
+    )
+    tensile_strength_mpa: float = Field(
+        default=3800.0, gt=0.0, description="Ultimate tensile strength f_fu (MPa)"
+    )
+    elastic_modulus_gpa: float = Field(
+        default=230.0, gt=0.0, description="Tensile elastic modulus E_f (GPa)"
+    )
+    thickness_mm: float = Field(
+        default=0.167, gt=0.0, description="Nominal ply thickness per layer t_f (mm)"
+    )
+
+
+class SteelJacketSpec(BaseModel):
+    """Specification for welded structural steel plate encasement jacketing on a story's columns."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    plate_thickness_mm: float = Field(
+        default=8.0, gt=0.0, le=50.0, description="Structural steel plate thickness (mm)"
+    )
+    fy_mpa: float = Field(
+        default=250.0, gt=0.0, description="Steel jacket yield strength f_y (MPa)"
+    )
+
+
+class ShearWallSpec(BaseModel):
+    """Specification for a cast-in-place RC infill shear wall installed in a frame bay."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    axis: Literal["X", "Y"] = Field(
+        ..., description="In-plane orientation axis of the infill RC shear wall"
+    )
+    bay_index: int = Field(
+        ..., ge=0, description="0-indexed bay index along the wall axis"
+    )
+    grid_line: int = Field(
+        ..., ge=0, description="0-indexed frame grid line along perpendicular axis"
+    )
+    thickness_m: float = Field(
+        default=0.20, gt=0.05, le=1.0, description="RC infill wall thickness t_w (m)"
+    )
+    concrete_fc_kpa: float = Field(
+        default=28000.0, gt=1000.0, description="Wall concrete compressive strength f'c (kPa)"
+    )
+    rebar_ratio: float = Field(
+        default=0.005, gt=0.0, le=0.08, description="Web reinforcement ratio rho_v = rho_h"
+    )
+
+
+class BRBSpec(BaseModel):
+    """Specification for a Buckling-Restrained Brace (BRB) with symmetric tension/compression yielding."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    axis: Literal["X", "Y"] = Field(..., description="In-plane orientation axis")
+    bay_index: int = Field(
+        ..., ge=0, description="0-indexed bay index along the braced axis"
+    )
+    grid_line: int = Field(
+        ..., ge=0, description="0-indexed frame grid line along perpendicular axis"
+    )
+    pattern: Literal["DIAGONAL", "CHEVRON"] = Field(
+        default="DIAGONAL", description="BRB configuration"
+    )
+    core_area_cm2: float = Field(
+        default=20.0, gt=0.0, description="Yielding steel core cross-sectional area (cm^2)"
+    )
+    fy_mpa: float = Field(
+        default=290.0, gt=0.0, description="Steel core yield strength f_ysc (MPa)"
+    )
+
+
+class FerrocementSpec(BaseModel):
+    """Specification for double-sided welded wire mesh + high-strength mortar infill strengthening."""
+
+    story: int = Field(..., ge=1, description="1-indexed target story")
+    mesh_layers: int = Field(
+        default=2, ge=1, le=12, description="Wire mesh layers per face"
+    )
+    mortar_thickness_mm: float = Field(
+        default=25.0, gt=5.0, le=100.0, description="Mortar jacket thickness per face (mm)"
+    )
+    mortar_fc_mpa: float = Field(
+        default=30.0, gt=5.0, le=100.0, description="Mortar compressive strength f'm (MPa)"
+    )
+
+
+class FoundationEnlargementSpec(BaseModel):
+    """Specification for RC pad footing enlargement and optional micropile underpinning."""
+
+    footing_width_m: float = Field(
+        default=2.4, gt=0.5, le=10.0, description="Enlarged square pad footing width B (m)"
+    )
+    footing_depth_m: float = Field(
+        default=0.6, gt=0.2, le=3.0, description="Enlarged footing depth/thickness D (m)"
+    )
+    micro_piles: int = Field(
+        default=0, ge=0, le=16, description="Number of micropiles per column footing"
+    )
+
+
 class RetrofitConstraints(BaseModel):
     """Architectural, budget, foundation, and performance constraints for retrofit optimization."""
 
@@ -185,6 +291,12 @@ class RetrofitPlan(BaseModel):
     dampers: list[DamperSpec] = Field(default_factory=list)
     jackets: list[ColumnJacketSpec] = Field(default_factory=list)
     base_isolation: BaseIsolationSpec | None = None
+    frp_wraps: list[FRPWrapSpec] = Field(default_factory=list)
+    steel_jackets: list[SteelJacketSpec] = Field(default_factory=list)
+    shear_walls: list[ShearWallSpec] = Field(default_factory=list)
+    brbs: list[BRBSpec] = Field(default_factory=list)
+    ferrocement: list[FerrocementSpec] = Field(default_factory=list)
+    footing_enlargements: list[FoundationEnlargementSpec] = Field(default_factory=list)
 
 
 class GroundMotionSpec(BaseModel):
@@ -255,3 +367,12 @@ class SimulationResult(BaseModel):
     infill_panel_count: int = 0
     crushed_infill_panels: int = 0
     phasing_schedule: dict[str, Any] = Field(default_factory=dict)
+    shear_checks_enabled: bool = True
+    max_shear_dcr: float = Field(default=0.0, ge=0.0)
+    max_joint_dcr: float = Field(default=0.0, ge=0.0)
+    brittle_shear_failures: list[dict[str, Any]] = Field(default_factory=list)
+    joint_failures: list[dict[str, Any]] = Field(default_factory=list)
+    ssi_enabled: bool = False
+    ssi_period_elongation_ratio: float = Field(default=1.0, gt=0.0)
+    peak_footing_rotation_rad: float = Field(default=0.0, ge=0.0)
+    peak_footing_settlement_mm: float = Field(default=0.0, ge=0.0)

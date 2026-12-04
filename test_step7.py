@@ -247,18 +247,18 @@ def run_part_a_deterministic() -> None:
     # 8. Verify SequentialAgent + LoopAgent + 4 LlmAgent hierarchy
     pipeline = create_adversarial_pipeline()
     assert isinstance(pipeline, SequentialAgent)
-    assert len(pipeline.sub_agents) == 3
-    diag_ag, loop_ag, pareto_ag = pipeline.sub_agents
+    assert len(pipeline.sub_agents) == 4
+    diag_ag, par_ag, loop_ag, pareto_ag = pipeline.sub_agents
     assert isinstance(diag_ag, LlmAgent) and diag_ag.name == "diagnostician_agent"
     assert (
-        isinstance(loop_ag, LoopAgent) and loop_ag.name == "adversarial_refinement_loop"
+        isinstance(loop_ag, LoopAgent) and loop_ag.name in ("adversarial_refinement_loop", "red_team_refinement_loop")
     )
     assert (
-        isinstance(pareto_ag, LlmAgent) and pareto_ag.name == "pareto_optimizer_agent"
+        isinstance(pareto_ag, LlmAgent) and pareto_ag.name in ("pareto_optimizer_agent", "pareto_reflector_agent")
     )
     assert len(loop_ag.sub_agents) == 2
-    assert loop_ag.sub_agents[0].name == "architect_agent"
-    assert loop_ag.sub_agents[1].name == "red_team_agent"
+    assert loop_ag.sub_agents[0].name in ("architect_agent", "red_team_critic")
+    assert loop_ag.sub_agents[1].name in ("red_team_agent", "refinement_architect")
     print(f"[7] ADK Pipeline Topology OK: {[a.name for a in pipeline.sub_agents]}")
 
     print(

@@ -12,14 +12,6 @@ from engine.bcp_hazard import (
     RISK_CATEGORIES,
     compute_bcp2021_hazard,
 )
-from engine.city_map import (
-    CITY_MAP_PRESETS,
-    building_footprint_to_spec,
-    evaluate_city_triage,
-    fetch_osm_neighborhood,
-    get_city_map_preset,
-    list_city_map_presets,
-)
 from engine.fragility import run_parallel_fragility_analysis
 from engine.pushover import run_comparative_pushover, run_pushover_analysis
 from engine.ifc_exporter import export_retrofitted_ifc
@@ -57,20 +49,15 @@ __all__ = [
     "add_steel_braces",
     "add_viscous_dampers",
     "analyze_building_photo",
-    "building_footprint_to_spec",
     "compute_bcp2021_hazard",
     "compute_construction_phasing",
-    "evaluate_city_triage",
     "export_retrofitted_ifc",
-    "fetch_osm_neighborhood",
     "generate_engineering_dossier_pdf",
     "generate_ground_motion",
     "generate_ifc_from_spec",
     "generate_sample_ifc",
     "get_archetype",
-    "get_city_map_preset",
     "get_ground_motion",
-    "list_city_map_presets",
     "parse_ifc_to_building_spec",
     "run_comparative_pushover",
     "run_parallel_fragility_analysis",

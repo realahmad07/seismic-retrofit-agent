@@ -25,10 +25,11 @@ class RunStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.runs: dict[str, dict[str, Any]] = {}
 
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
         self._conn.row_factory = sqlite3.Row
         self._init_schema()
-        self._load_existing_runs()
+        # Lazy-load runs on demand via get_run() / list_session_runs() instead of
+        # reading hundreds of MB of telemetry JSON into RAM on every import/startup.
 
         self._firestore_client: Any = None
         self.db_backend: str = "sqlite"
@@ -101,6 +102,12 @@ class RunStore:
                 cur.execute("ALTER TABLE sessions ADD COLUMN risk_category TEXT")
             if "masonry_infill" not in existing_session_cols:
                 cur.execute("ALTER TABLE sessions ADD COLUMN masonry_infill INTEGER")
+            if "negotiation_json" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN negotiation_json TEXT")
+            if "constraints_json" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN constraints_json TEXT")
+            if "winning_run_id" not in existing_session_cols:
+                cur.execute("ALTER TABLE sessions ADD COLUMN winning_run_id TEXT")
 
             existing_cols = {
                 row["name"] for row in cur.execute("PRAGMA table_info(runs)").fetchall()
@@ -114,6 +121,7 @@ class RunStore:
                 ("base_isolation_json", "TEXT"),
                 ("bcp_hazard_json", "TEXT"),
                 ("phasing_json", "TEXT"),
+                ("retrofit_plan_json", "TEXT"),
             ]
             for col_name, col_def in migrations:
                 if col_name not in existing_cols:
@@ -133,10 +141,270 @@ class RunStore:
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_portfolios_created ON portfolios (created_at DESC)"
             )
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS agent_memory (
+                    memory_id TEXT PRIMARY KEY,
+                    created_at TEXT,
+                    session_id TEXT,
+                    footprint_shape TEXT,
+                    stories INTEGER,
+                    site_class TEXT,
+                    city_id TEXT,
+                    has_soft_story INTEGER,
+                    forbid_story1_braces INTEGER,
+                    winning_tech TEXT,
+                    max_drift_pct REAL,
+                    cost_usd REAL,
+                    lesson_text TEXT,
+                    payload_json TEXT
+                )
+                """)
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_created ON agent_memory (created_at DESC)"
+            )
+            self._init_platform_schema(cur)
             self._conn.commit()
+
+    def _init_platform_schema(self, cur: sqlite3.Cursor) -> None:
+        """Platform tables: users, design versions, PEC reviews, background jobs, ADK sessions."""
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                full_name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                pec_license TEXT,
+                pw_hash TEXT NOT NULL,
+                salt TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS design_versions (
+                version_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                version_number INTEGER NOT NULL,
+                run_id TEXT,
+                label TEXT,
+                notes TEXT,
+                author_id TEXT,
+                author_name TEXT,
+                snapshot_json TEXT NOT NULL,
+                snapshot_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """)
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_versions_session ON design_versions (session_id, version_number)"
+        )
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS design_reviews (
+                review_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                run_id TEXT,
+                version_id TEXT,
+                status TEXT NOT NULL,
+                submitted_by TEXT,
+                submitted_by_name TEXT,
+                submit_comments TEXT,
+                reviewer_id TEXT,
+                reviewer_name TEXT,
+                pec_license TEXT,
+                review_comments TEXT,
+                signature_sha256 TEXT,
+                created_at TEXT NOT NULL,
+                decided_at TEXT
+            )
+            """)
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reviews_session ON design_reviews (session_id, created_at)"
+        )
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY,
+                job_type TEXT NOT NULL,
+                owner_id TEXT,
+                status TEXT NOT NULL,
+                progress_pct REAL NOT NULL DEFAULT 0,
+                message TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                result_json TEXT,
+                error TEXT,
+                cancel_requested INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """)
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC)"
+        )
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS adk_sessions (
+                app_name TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                session_json TEXT NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (app_name, user_id, session_id)
+            )
+            """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS adk_scoped_state (
+                scope TEXT NOT NULL,
+                app_name TEXT NOT NULL,
+                user_id TEXT NOT NULL DEFAULT '',
+                state_json TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (scope, app_name, user_id)
+            )
+            """)
+
+    # ------------------------------------------------------------------
+    # Generic platform SQL helpers (used by auth_rbac, job_queue, session service)
+    # ------------------------------------------------------------------
+    def sql_exec(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+        with self._lock:
+            cur = self._conn.execute(sql, params)
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def sql_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+            return dict(row) if row is not None else None
+
+    def sql_all(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
+
+    # ---- users ----
+    def insert_user(self, rec: dict[str, Any]) -> None:
+        self.sql_exec(
+            "INSERT INTO users (user_id, email, full_name, role, pec_license, pw_hash, salt, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                rec["user_id"], rec["email"], rec["full_name"], rec["role"],
+                rec.get("pec_license"), rec["pw_hash"], rec["salt"],
+                rec.get("created_at") or _utc_now_iso(),
+            ),
+        )
+
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        return self.sql_one("SELECT * FROM users WHERE email = ?", (email.strip().lower(),))
+
+    def get_user(self, user_id: str) -> dict[str, Any] | None:
+        return self.sql_one("SELECT * FROM users WHERE user_id = ?", (user_id,))
+
+    # ---- design versions ----
+    def add_design_version(self, rec: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(MAX(version_number), 0) AS n FROM design_versions WHERE session_id = ?",
+                (rec["session_id"],),
+            ).fetchone()
+            number = int(row["n"]) + 1
+            version_id = rec.get("version_id") or f"ver_{uuid4().hex[:10]}"
+            created = _utc_now_iso()
+            self._conn.execute(
+                "INSERT INTO design_versions (version_id, session_id, version_number, run_id, label, notes, "
+                "author_id, author_name, snapshot_json, snapshot_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    version_id, rec["session_id"], number, rec.get("run_id"), rec.get("label"),
+                    rec.get("notes"), rec.get("author_id"), rec.get("author_name"),
+                    rec["snapshot_json"], rec["snapshot_hash"], created,
+                ),
+            )
+            self._conn.commit()
+        return self.sql_one("SELECT * FROM design_versions WHERE version_id = ?", (version_id,)) or {}
+
+    def list_design_versions(self, session_id: str) -> list[dict[str, Any]]:
+        return self.sql_all(
+            "SELECT * FROM design_versions WHERE session_id = ? ORDER BY version_number ASC",
+            (session_id,),
+        )
+
+    def get_design_version(self, session_id: str, ref: str) -> dict[str, Any] | None:
+        row = self.sql_one(
+            "SELECT * FROM design_versions WHERE session_id = ? AND version_id = ?",
+            (session_id, str(ref)),
+        )
+        if row is None and str(ref).isdigit():
+            row = self.sql_one(
+                "SELECT * FROM design_versions WHERE session_id = ? AND version_number = ?",
+                (session_id, int(ref)),
+            )
+        return row
+
+    # ---- reviews ----
+    def insert_review(self, rec: dict[str, Any]) -> dict[str, Any]:
+        review_id = rec.get("review_id") or f"rev_{uuid4().hex[:10]}"
+        self.sql_exec(
+            "INSERT INTO design_reviews (review_id, session_id, run_id, version_id, status, submitted_by, "
+            "submitted_by_name, submit_comments, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                review_id, rec["session_id"], rec.get("run_id"), rec.get("version_id"),
+                rec.get("status", "PENDING_REVIEW"), rec.get("submitted_by"),
+                rec.get("submitted_by_name"), rec.get("submit_comments"), _utc_now_iso(),
+            ),
+        )
+        return self.sql_one("SELECT * FROM design_reviews WHERE review_id = ?", (review_id,)) or {}
+
+    def decide_review(self, review_id: str, rec: dict[str, Any]) -> dict[str, Any]:
+        self.sql_exec(
+            "UPDATE design_reviews SET status=?, reviewer_id=?, reviewer_name=?, pec_license=?, "
+            "review_comments=?, signature_sha256=?, decided_at=? WHERE review_id=?",
+            (
+                rec["status"], rec.get("reviewer_id"), rec.get("reviewer_name"),
+                rec.get("pec_license"), rec.get("review_comments"),
+                rec.get("signature_sha256"), _utc_now_iso(), review_id,
+            ),
+        )
+        return self.sql_one("SELECT * FROM design_reviews WHERE review_id = ?", (review_id,)) or {}
+
+    def latest_review(self, session_id: str) -> dict[str, Any] | None:
+        return self.sql_one(
+            "SELECT * FROM design_reviews WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (session_id,),
+        )
+
+    def list_reviews(self, session_id: str) -> list[dict[str, Any]]:
+        return self.sql_all(
+            "SELECT * FROM design_reviews WHERE session_id = ? ORDER BY created_at ASC, rowid ASC",
+            (session_id,),
+        )
 
     def _row_to_run(self, row: sqlite3.Row) -> dict[str, Any]:
         keys = set(row.keys())
+        braces = json.loads(row["braces_json"])
+        dampers = (
+            json.loads(row["dampers_json"])
+            if "dampers_json" in keys and row["dampers_json"]
+            else []
+        )
+        jackets = (
+            json.loads(row["jackets_json"])
+            if "jackets_json" in keys and row["jackets_json"]
+            else []
+        )
+        base_iso = (
+            json.loads(row["base_isolation_json"])
+            if "base_isolation_json" in keys and row["base_isolation_json"]
+            else None
+        )
+        plan_extra = (
+            json.loads(row["retrofit_plan_json"])
+            if "retrofit_plan_json" in keys and row["retrofit_plan_json"]
+            else None
+        )
+        plan_dict = (
+            dict(plan_extra)
+            if isinstance(plan_extra, dict)
+            else {
+                "braces": braces,
+                "dampers": dampers,
+                "jackets": jackets,
+                "base_isolation": base_iso,
+            }
+        )
         return {
             "run_id": row["run_id"],
             "session_id": row["session_id"],
@@ -144,17 +412,9 @@ class RunStore:
             "label": row["label"],
             "building_spec": json.loads(row["building_spec_json"]),
             "ground_motion_id": row["ground_motion_id"],
-            "braces": json.loads(row["braces_json"]),
-            "dampers": (
-                json.loads(row["dampers_json"])
-                if "dampers_json" in keys and row["dampers_json"]
-                else []
-            ),
-            "jackets": (
-                json.loads(row["jackets_json"])
-                if "jackets_json" in keys and row["jackets_json"]
-                else []
-            ),
+            "braces": braces,
+            "dampers": dampers,
+            "jackets": jackets,
             "source_ifc_path": (
                 row["source_ifc_path"] if "source_ifc_path" in keys else None
             ),
@@ -168,11 +428,8 @@ class RunStore:
                 if "red_team_json" in keys and row["red_team_json"]
                 else None
             ),
-            "base_isolation": (
-                json.loads(row["base_isolation_json"])
-                if "base_isolation_json" in keys and row["base_isolation_json"]
-                else None
-            ),
+            "base_isolation": base_iso,
+            "plan": plan_dict,
             "phasing_schedule": (
                 json.loads(row["phasing_json"])
                 if "phasing_json" in keys and row["phasing_json"]
@@ -221,6 +478,7 @@ class RunStore:
         red_team_report: dict[str, Any] | None = None,
         base_isolation: dict[str, Any] | None = None,
         phasing_schedule: dict[str, Any] | None = None,
+        retrofit_plan: dict[str, Any] | None = None,
     ) -> str:
         """Persist a simulation run to memory, SQLite, and optional Firestore; return run_id."""
         with self._lock:
@@ -230,6 +488,16 @@ class RunStore:
             jackets_list = list(jackets or [])
             boq_dict = dict(boq or summary.get("boq") or {})
             phasing_dict = dict(phasing_schedule or summary.get("phasing_schedule") or {})
+            plan_dict = (
+                dict(retrofit_plan)
+                if isinstance(retrofit_plan, dict)
+                else {
+                    "braces": braces,
+                    "dampers": dampers_list,
+                    "jackets": jackets_list,
+                    "base_isolation": base_isolation,
+                }
+            )
             record = {
                 "run_id": resolved_id,
                 "session_id": session_id,
@@ -244,6 +512,7 @@ class RunStore:
                 "boq": boq_dict,
                 "red_team_report": red_team_report,
                 "base_isolation": base_isolation,
+                "plan": plan_dict,
                 "phasing_schedule": phasing_dict,
                 "summary": summary,
                 "telemetry": telemetry,
@@ -255,8 +524,8 @@ class RunStore:
                 INSERT OR REPLACE INTO runs (
                     run_id, session_id, iteration, label, building_spec_json,
                     ground_motion_id, braces_json, dampers_json, jackets_json,
-                    source_ifc_path, boq_json, red_team_json, base_isolation_json, phasing_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_ifc_path, boq_json, red_team_json, base_isolation_json, phasing_json, retrofit_plan_json, summary_json, telemetry_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     resolved_id,
@@ -281,6 +550,7 @@ class RunStore:
                         else None
                     ),
                     json.dumps(phasing_dict),
+                    json.dumps(plan_dict),
                     json.dumps(summary),
                     json.dumps(telemetry),
                     now,
@@ -384,15 +654,19 @@ class RunStore:
     def list_session_runs(self, session_id: str) -> list[dict[str, Any]]:
         """List all runs recorded for session_id sorted by iteration ascending."""
         with self._lock:
-            matches = [r for r in self.runs.values() if r["session_id"] == session_id]
-            if not matches:
-                rows = self._conn.execute(
-                    "SELECT * FROM runs WHERE session_id = ? ORDER BY iteration ASC",
-                    (session_id,),
-                ).fetchall()
-                for row in rows:
+            rows = self._conn.execute(
+                "SELECT * FROM runs WHERE session_id = ? ORDER BY iteration ASC",
+                (session_id,),
+            ).fetchall()
+            matches: list[dict[str, Any]] = []
+            for row in rows:
+                rid = row["run_id"]
+                cached = self.runs.get(rid)
+                if cached is not None:
+                    matches.append(cached)
+                else:
                     rec = self._row_to_run(row)
-                    self.runs[rec["run_id"]] = rec
+                    self.runs[rid] = rec
                     matches.append(rec)
             matches.sort(key=lambda r: int(r["iteration"]))
             return matches
@@ -635,5 +909,353 @@ class RunStore:
                 )
             return results
 
+    def save_session_negotiation(self, session_id: str, data: dict[str, Any]) -> None:
+        """Persist infeasibility negotiation payload on a session."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE sessions SET negotiation_json = ? WHERE session_id = ?",
+                (json.dumps(data), session_id),
+            )
+            self._conn.commit()
+
+    def get_session_negotiation(self, session_id: str) -> dict[str, Any] | None:
+        """Retrieve persisted infeasibility negotiation payload for a session."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT negotiation_json FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None or not row["negotiation_json"]:
+                return None
+            try:
+                return json.loads(row["negotiation_json"])
+            except Exception:
+                return None
+
+    def update_session_constraints(
+        self,
+        session_id: str,
+        updated_constraints: dict[str, Any],
+        winning_run_id: str | None = None,
+    ) -> None:
+        """Update session constraints after user negotiation and clear infeasibility flag."""
+        with self._lock:
+            if winning_run_id:
+                self._conn.execute(
+                    "UPDATE sessions SET constraints_json = ?, winning_run_id = ?, negotiation_json = NULL WHERE session_id = ?",
+                    (json.dumps(updated_constraints), winning_run_id, session_id),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE sessions SET constraints_json = ?, negotiation_json = NULL WHERE session_id = ?",
+                    (json.dumps(updated_constraints), session_id),
+                )
+            self._conn.commit()
+
+    def save_memory_lesson(self, record: dict[str, Any]) -> None:
+        """Persist an episodic engineering lesson to SQLite (and mirror to Firestore if enabled)."""
+        with self._lock:
+            payload_json = json.dumps(record.get("payload") or {})
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO agent_memory (
+                    memory_id, created_at, session_id, footprint_shape, stories,
+                    site_class, city_id, has_soft_story, forbid_story1_braces,
+                    winning_tech, max_drift_pct, cost_usd, lesson_text, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["memory_id"],
+                    record.get("created_at") or _utc_now_iso(),
+                    record.get("session_id"),
+                    record.get("footprint_shape", "Rect"),
+                    int(record.get("stories") or 0),
+                    record.get("site_class", "D"),
+                    record.get("city_id"),
+                    1 if record.get("has_soft_story") else 0,
+                    1 if record.get("forbid_story1_braces") else 0,
+                    record.get("winning_tech", "HYBRID"),
+                    float(record.get("max_drift_pct") or 0.0),
+                    float(record.get("cost_usd") or 0.0),
+                    record.get("lesson_text", ""),
+                    payload_json,
+                ),
+            )
+            self._conn.commit()
+        if getattr(self, "_firestore", None) is not None:
+            try:
+                self._firestore.collection("agent_memory").document(record["memory_id"]).set(record)
+            except Exception:
+                pass
+
+    def list_memory_lessons(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List stored episodic engineering lessons ordered by most recent first."""
+        if getattr(self, "_firestore", None) is not None:
+            try:
+                docs = (
+                    self._firestore.collection("agent_memory")
+                    .order_by("created_at", direction="DESCENDING")
+                    .limit(int(limit))
+                    .stream()
+                )
+                out = [d.to_dict() for d in docs if d.exists]
+                if out:
+                    return out
+            except Exception:
+                pass
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM agent_memory ORDER BY created_at DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            results: list[dict[str, Any]] = []
+            for r in rows:
+                try:
+                    payload = json.loads(r["payload_json"]) if r["payload_json"] else {}
+                except Exception:
+                    payload = {}
+                results.append(
+                    {
+                        "memory_id": r["memory_id"],
+                        "created_at": r["created_at"],
+                        "session_id": r["session_id"],
+                        "footprint_shape": r["footprint_shape"],
+                        "stories": r["stories"],
+                        "site_class": r["site_class"],
+                        "city_id": r["city_id"],
+                        "has_soft_story": bool(r["has_soft_story"]),
+                        "forbid_story1_braces": bool(r["forbid_story1_braces"]),
+                        "winning_tech": r["winning_tech"],
+                        "max_drift_pct": r["max_drift_pct"],
+                        "cost_usd": r["cost_usd"],
+                        "lesson_text": r["lesson_text"],
+                        "payload": payload,
+                    }
+                )
+            return results
+
 
 run_store = RunStore()
+
+
+# ---------------------------------------------------------------------------
+# Persistent SQLite-backed Google ADK BaseSessionService (#14)
+# ---------------------------------------------------------------------------
+try:
+    from google.adk.events import Event as _AdkEvent
+    from google.adk.sessions import BaseSessionService as _AdkBaseSessionService
+    from google.adk.sessions import Session as _AdkSession
+    from google.adk.sessions import State as _AdkState
+    from google.adk.sessions.base_session_service import (
+        GetSessionConfig as _AdkGetSessionConfig,
+        ListSessionsResponse as _AdkListSessionsResponse,
+    )
+except Exception:  # pragma: no cover - fallback if ADK not installed
+    _AdkBaseSessionService = object  # type: ignore[assignment,misc]
+    _AdkSession = Any  # type: ignore[assignment,misc]
+    _AdkEvent = Any  # type: ignore[assignment,misc]
+    _AdkState = None  # type: ignore[assignment]
+    _AdkGetSessionConfig = Any  # type: ignore[assignment,misc]
+    _AdkListSessionsResponse = Any  # type: ignore[assignment,misc]
+
+
+def _extract_scoped_deltas(state: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    app_prefix = getattr(_AdkState, "APP_PREFIX", "app:") if _AdkState else "app:"
+    user_prefix = getattr(_AdkState, "USER_PREFIX", "user:") if _AdkState else "user:"
+    temp_prefix = getattr(_AdkState, "TEMP_PREFIX", "temp:") if _AdkState else "temp:"
+    app_d: dict[str, Any] = {}
+    user_d: dict[str, Any] = {}
+    sess_d: dict[str, Any] = {}
+    for k, v in (state or {}).items():
+        if k.startswith(app_prefix):
+            app_d[k[len(app_prefix):]] = v
+        elif k.startswith(user_prefix):
+            user_d[k[len(user_prefix):]] = v
+        elif not k.startswith(temp_prefix):
+            sess_d[k] = v
+    return app_d, user_d, sess_d
+
+
+class SQLiteADKSessionService(_AdkBaseSessionService):
+    """Persistent SQLite-backed Google ADK SessionService (survives process restarts)."""
+
+    def __init__(self, store: RunStore | None = None, db_path: str | None = None) -> None:
+        if store is not None:
+            self._store = store
+        elif db_path is not None:
+            self._store = RunStore(db_path=db_path)
+        else:
+            self._store = run_store
+
+    def _get_scope_dict(self, scope: str, app_name: str, user_id: str = "") -> dict[str, Any]:
+        row = self._store.sql_one(
+            "SELECT state_json FROM adk_scoped_state WHERE scope=? AND app_name=? AND user_id=?",
+            (scope, app_name, user_id),
+        )
+        if not row or not row.get("state_json"):
+            return {}
+        try:
+            return json.loads(row["state_json"])
+        except Exception:
+            return {}
+
+    def _merge_scope_dict(self, scope: str, app_name: str, user_id: str, delta: dict[str, Any]) -> None:
+        if not delta:
+            return
+        cur = self._get_scope_dict(scope, app_name, user_id)
+        cur.update(delta)
+        self._store.sql_exec(
+            "INSERT OR REPLACE INTO adk_scoped_state (scope, app_name, user_id, state_json) VALUES (?,?,?,?)",
+            (scope, app_name, user_id, json.dumps(cur, default=str)),
+        )
+
+    def _hydrate_state(self, session: _AdkSession) -> _AdkSession:
+        app_prefix = getattr(_AdkState, "APP_PREFIX", "app:") if _AdkState else "app:"
+        user_prefix = getattr(_AdkState, "USER_PREFIX", "user:") if _AdkState else "user:"
+        merged = dict(session.state or {})
+        for k, v in self._get_scope_dict("app", session.app_name, "").items():
+            merged[f"{app_prefix}{k}"] = v
+        for k, v in self._get_scope_dict("user", session.app_name, session.user_id).items():
+            merged[f"{user_prefix}{k}"] = v
+        session.state = merged
+        return session
+
+    def _save_session(self, session: _AdkSession) -> None:
+        app_d, user_d, sess_d = _extract_scoped_deltas(session.state)
+        self._merge_scope_dict("app", session.app_name, "", app_d)
+        self._merge_scope_dict("user", session.app_name, session.user_id, user_d)
+        persisted = session.model_copy(update={"state": sess_d})
+        self._store.sql_exec(
+            "INSERT OR REPLACE INTO adk_sessions (app_name, user_id, session_id, session_json, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                session.app_name,
+                session.user_id,
+                session.id,
+                persisted.model_dump_json(),
+                float(getattr(session, "last_update_time", 0.0) or 0.0),
+            ),
+        )
+
+    async def create_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        state: dict[str, Any] | None = None,
+        session_id: str | None = None,
+    ) -> _AdkSession:
+        import time as _time
+
+        sid = (session_id or "").strip() or f"adk_{uuid4().hex[:12]}"
+        app_d, user_d, sess_d = _extract_scoped_deltas(state)
+        self._merge_scope_dict("app", app_name, "", app_d)
+        self._merge_scope_dict("user", app_name, user_id, user_d)
+        now_ts = _time.time()
+        session = _AdkSession(
+            app_name=app_name,
+            user_id=user_id,
+            id=sid,
+            state=sess_d,
+            events=[],
+            last_update_time=now_ts,
+        )
+        self._save_session(session)
+        return self._hydrate_state(session.model_copy(deep=True))
+
+    async def get_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+        config: _AdkGetSessionConfig | None = None,
+    ) -> _AdkSession | None:
+        row = self._store.sql_one(
+            "SELECT session_json FROM adk_sessions WHERE app_name=? AND user_id=? AND session_id=?",
+            (app_name, user_id, session_id.strip()),
+        )
+        if row is None:
+            return None
+        session = _AdkSession.model_validate_json(row["session_json"])
+        events = list(session.events or [])
+        if config is not None:
+            if getattr(config, "after_timestamp", None) is not None:
+                events = [e for e in events if float(getattr(e, "timestamp", 0.0)) >= config.after_timestamp]
+            if getattr(config, "num_recent_events", None) is not None:
+                events = [] if config.num_recent_events == 0 else events[-config.num_recent_events:]
+        session = session.model_copy(update={"events": events})
+        return self._hydrate_state(session)
+
+    async def list_sessions(
+        self,
+        *,
+        app_name: str,
+        user_id: str | None = None,
+    ) -> _AdkListSessionsResponse:
+        if user_id is not None:
+            rows = self._store.sql_all(
+                "SELECT session_json FROM adk_sessions WHERE app_name=? AND user_id=? ORDER BY updated_at ASC",
+                (app_name, user_id),
+            )
+        else:
+            rows = self._store.sql_all(
+                "SELECT session_json FROM adk_sessions WHERE app_name=? ORDER BY updated_at ASC",
+                (app_name,),
+            )
+        sessions: list[_AdkSession] = []
+        for row in rows:
+            s = _AdkSession.model_validate_json(row["session_json"]).model_copy(update={"events": []})
+            sessions.append(self._hydrate_state(s))
+        return _AdkListSessionsResponse(sessions=sessions)
+
+    async def delete_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+    ) -> None:
+        self._store.sql_exec(
+            "DELETE FROM adk_sessions WHERE app_name=? AND user_id=? AND session_id=?",
+            (app_name, user_id, session_id.strip()),
+        )
+
+    async def get_user_state(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+    ) -> dict[str, Any]:
+        return self._get_scope_dict("user", app_name, user_id)
+
+    async def append_event(self, session: _AdkSession, event: _AdkEvent) -> _AdkEvent:
+        if getattr(event, "partial", False):
+            return event
+        existing = await self.get_session(
+            app_name=session.app_name,
+            user_id=session.user_id,
+            session_id=session.id,
+        )
+        if existing is None:
+            # Auto-initialize if caller mutated a detached session
+            self._save_session(session)
+            existing = session.model_copy(deep=True)
+        if any(e.id == event.id and e == event for e in existing.events):
+            return event
+        event = await super().append_event(session=session, event=event)
+        ts = float(getattr(event, "timestamp", 0.0) or 0.0)
+        if ts:
+            session.last_update_time = ts
+            existing.last_update_time = ts
+        existing.events.append(event)
+        if getattr(event, "actions", None) and getattr(event.actions, "state_delta", None):
+            app_d, user_d, sess_d = _extract_scoped_deltas(event.actions.state_delta)
+            self._merge_scope_dict("app", session.app_name, "", app_d)
+            self._merge_scope_dict("user", session.app_name, session.user_id, user_d)
+            existing.state.update(sess_d)
+        self._save_session(existing)
+        return event
+
+
+adk_session_service = SQLiteADKSessionService(run_store)

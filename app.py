@@ -38,15 +38,6 @@ from engine.bcp_hazard import (
     RISK_CATEGORIES,
     compute_bcp2021_hazard,
 )
-from engine.city_map import (
-    building_footprint_to_spec,
-    evaluate_city_triage,
-    fetch_air_uni_kharian_osm,
-    fetch_osm_neighborhood,
-    get_city_map_preset,
-    list_city_map_presets,
-    sanitize_city_layout,
-)
 from engine.dxf_exporter import export_retrofit_dxf
 from engine.ifc_exporter import export_retrofitted_ifc
 from engine.ifc_generator import generate_ifc_from_spec, generate_sample_ifc
@@ -62,14 +53,27 @@ from engine.portfolio import (
     solve_municipal_knapsack,
 )
 from engine.schemas import (
+    BRBSpec,
     BaseIsolationSpec,
     BraceSpec,
     BuildingSpec,
     ColumnJacketSpec,
     DamperSpec,
+    FRPWrapSpec,
+    FerrocementSpec,
+    FoundationEnlargementSpec,
     RetrofitConstraints,
     RetrofitPlan,
+    ShearWallSpec,
     SimulationResult,
+    SteelJacketSpec,
+)
+from api import (
+    advanced_router,
+    auth_router,
+    jobs_router,
+    mcp_router,
+    portfolio_router,
 )
 from engine.seismograph import ensure_sample_at2, parse_seismograph_bytes
 from engine.solver import resolve_active_topology, run_simulation
@@ -101,10 +105,17 @@ SAMPLE_AT2_PATH = Path(
 
 app = FastAPI(
     title="SeismicGuard API",
-    description="Autonomous 3D nonlinear seismic retrofit optimization platform (OpenSeesPy + OpenBIM + Google ADK).",
-    version="1.0.0",
+    description="Autonomous 3D nonlinear seismic retrofit optimization platform (OpenSeesPy + OpenBIM + Google ADK + MCP).",
+    version="2.0.0",
 )
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# Include modular feature routers (#14, #15, #17, #18)
+app.include_router(auth_router)
+app.include_router(jobs_router)
+app.include_router(advanced_router)
+app.include_router(mcp_router)
+app.include_router(portfolio_router)
 
 
 class QuickSimulateRequest(BaseModel):
@@ -128,6 +139,14 @@ class CustomSimulateRequest(BaseModel):
     dampers: list[DamperSpec] = Field(default_factory=list)
     jackets: list[ColumnJacketSpec] = Field(default_factory=list)
     base_isolation: BaseIsolationSpec | None = None
+    frp_wraps: list[FRPWrapSpec] = Field(default_factory=list)
+    steel_jackets: list[SteelJacketSpec] = Field(default_factory=list)
+    shear_walls: list[ShearWallSpec] = Field(default_factory=list)
+    brbs: list[BRBSpec] = Field(default_factory=list)
+    ferrocement: list[FerrocementSpec] = Field(default_factory=list)
+    footing_enlargements: list[dict[str, Any]] = Field(default_factory=list)
+    ssi_enabled: bool = False
+    shear_checks_enabled: bool = True
     label: str = "Manual 3D Edit"
     run_red_team: bool = False
     base_run_id: str | None = None
@@ -139,45 +158,9 @@ class CustomSimulateRequest(BaseModel):
 class CopilotRequest(BaseModel):
     message: str = Field(..., min_length=1)
     active_run_id: str | None = None
+    language: str = "en"
+    response_instruction: str | None = None
 
-
-class PortfolioTriageRequest(BaseModel):
-    budget_usd: float | None = None
-    budget_pkr: float | None = None
-    ground_motion_id: str = "muzaffarabad_2005_z4"
-    objective: Literal["lives_and_value", "lives_only", "max_roi"] = "lives_and_value"
-    include_active_session_id: str | None = None
-    forbid_story1_braces: bool = False
-
-
-class PortfolioReallocateRequest(BaseModel):
-    budget_usd: float = Field(..., ge=0.0)
-    objective: Literal["lives_and_value", "lives_only", "max_roi"] = "lives_and_value"
-
-
-class CityMapFetchOsmRequest(BaseModel):
-    lat: float = Field(..., ge=-90.0, le=90.0)
-    lon: float = Field(..., ge=-180.0, le=180.0)
-    radius_m: int = Field(default=280, ge=100, le=600)
-    pga_g: float | None = Field(default=None, ge=0.05, le=1.5)
-    site_class: SiteClass | None = None
-    budget_usd: float = Field(default=55000.0, ge=0.0)
-
-
-class CityMapTriageRequest(BaseModel):
-    buildings: list[dict[str, Any]]
-    pga_g: float = Field(..., ge=0.05, le=1.5)
-    site_class: SiteClass = "D"
-    budget_usd: float = Field(default=55000.0, ge=0.0)
-
-
-class CityMapEnterTier2Request(BaseModel):
-    building: dict[str, Any]
-    ground_motion_id: str | None = None
-    site_class: SiteClass = "D"
-    city_id: str | None = None
-    masonry_infill: bool = True
-    forbid_story1_braces: bool | None = None
 
 
 def _validate_retrofit_grid_bounds(
@@ -185,8 +168,14 @@ def _validate_retrofit_grid_bounds(
     braces: Sequence[BraceSpec],
     dampers: Sequence[DamperSpec],
     jackets: Sequence[ColumnJacketSpec],
+    *,
+    frp_wraps: Sequence[FRPWrapSpec] = (),
+    steel_jackets: Sequence[SteelJacketSpec] = (),
+    shear_walls: Sequence[ShearWallSpec] = (),
+    brbs: Sequence[BRBSpec] = (),
+    ferrocement: Sequence[FerrocementSpec] = (),
 ) -> None:
-    """Validate that all brace, damper, and column jacket indices lie within active BuildingSpec bounds."""
+    """Validate that all bay- and story-level retrofit indices lie within active BuildingSpec bounds."""
     n_stories = len(building.story_heights)
     n_x_bays = len(building.x_bays)
     n_y_bays = len(building.y_bays)
@@ -194,7 +183,7 @@ def _validate_retrofit_grid_bounds(
     active_x_bays = topo["active_x_bays"]
     active_y_bays = topo["active_y_bays"]
 
-    def _check_bay_element(kind: str, idx: int, item: BraceSpec | DamperSpec) -> None:
+    def _check_bay_element(kind: str, idx: int, item: Any) -> None:
         if not (1 <= item.story <= n_stories):
             raise HTTPException(
                 status_code=400,
@@ -254,19 +243,32 @@ def _validate_retrofit_grid_bounds(
                     ),
                 )
 
+    def _check_story_element(kind: str, idx: int, item: Any) -> None:
+        if not (1 <= item.story <= n_stories):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{kind}[{idx}] story={item.story} is out of bounds "
+                    f"(valid: 1..{n_stories})."
+                ),
+            )
+
     for idx, brace in enumerate(braces):
         _check_bay_element("braces", idx, brace)
     for idx, damper in enumerate(dampers):
         _check_bay_element("dampers", idx, damper)
+    for idx, sw in enumerate(shear_walls):
+        _check_bay_element("shear_walls", idx, sw)
+    for idx, brb in enumerate(brbs):
+        _check_bay_element("brbs", idx, brb)
     for idx, jacket in enumerate(jackets):
-        if not (1 <= jacket.story <= n_stories):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"jackets[{idx}] story={jacket.story} is out of bounds "
-                    f"(valid: 1..{n_stories})."
-                ),
-            )
+        _check_story_element("jackets", idx, jacket)
+    for idx, frp in enumerate(frp_wraps):
+        _check_story_element("frp_wraps", idx, frp)
+    for idx, sj in enumerate(steel_jackets):
+        _check_story_element("steel_jackets", idx, sj)
+    for idx, fc in enumerate(ferrocement):
+        _check_story_element("ferrocement", idx, fc)
 
 
 def _is_gemini_configured() -> bool:
@@ -346,6 +348,17 @@ def _summarize_result(
         "isolator_count": getattr(res, "isolator_count", 0),
         "peak_isolator_disp_mm": getattr(res, "peak_isolator_disp_mm", 0.0),
         "isolation_shear_reduction_pct": getattr(res, "isolation_shear_reduction_pct", 0.0),
+        "shear_checks_enabled": getattr(res, "shear_checks_enabled", True),
+        "max_shear_dcr": getattr(res, "max_shear_dcr", 0.0),
+        "max_joint_dcr": getattr(res, "max_joint_dcr", 0.0),
+        "brittle_shear_failures": getattr(res, "brittle_shear_failures", []),
+        "joint_failures": getattr(res, "joint_failures", []),
+        "ssi_enabled": getattr(res, "ssi_enabled", False),
+        "ssi_period_elongation_ratio": getattr(res, "ssi_period_elongation_ratio", 1.0),
+        "peak_footing_rotation_rad": getattr(res, "peak_footing_rotation_rad", 0.0),
+        "peak_footing_settlement_mm": getattr(res, "peak_footing_settlement_mm", 0.0),
+        "cost_usd": res.estimated_retrofit_cost_usd,
+        "t1_s": res.T1_sec,
         "runtime_sec": res.runtime_sec,
     }
     if rationale:
@@ -759,16 +772,6 @@ async def api_agent_stream(
     )
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        if not _is_gemini_configured():
-            err_payload = {
-                "type": "error",
-                "message": (
-                    "GOOGLE_API_KEY is not configured. Add it to .env for the live ADK agent, "
-                    "or use Quick Physics Compare for deterministic OpenSeesPy evaluation."
-                ),
-            }
-            yield f"data: {json.dumps(err_payload)}\n\n"
-            return
 
         stream = run_retrofit_session_stream(
             source_type=source_type,
@@ -1566,7 +1569,17 @@ async def api_session_simulate_custom(
         )
 
     building = BuildingSpec(**ctx["building_spec"])
-    _validate_retrofit_grid_bounds(building, req.braces, req.dampers, req.jackets)
+    _validate_retrofit_grid_bounds(
+        building,
+        req.braces,
+        req.dampers,
+        req.jackets,
+        frp_wraps=req.frp_wraps,
+        steel_jackets=req.steel_jackets,
+        shear_walls=req.shear_walls,
+        brbs=req.brbs,
+        ferrocement=req.ferrocement,
+    )
 
     gm_id = ctx["ground_motion_id"]
     site_class = ctx["site_class"]
@@ -1586,25 +1599,48 @@ async def api_session_simulate_custom(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    footing_specs: list[FoundationEnlargementSpec] = []
+    for raw_f in req.footing_enlargements:
+        if isinstance(raw_f, FoundationEnlargementSpec):
+            footing_specs.append(raw_f)
+        elif isinstance(raw_f, dict):
+            cleaned = {
+                k: v
+                for k, v in raw_f.items()
+                if k in ("footing_width_m", "footing_depth_m", "micro_piles")
+            }
+            footing_specs.append(FoundationEnlargementSpec.model_validate(cleaned))
+
     plan = RetrofitPlan(
         braces=req.braces,
         dampers=req.dampers,
         jackets=req.jackets,
         base_isolation=req.base_isolation,
+        frp_wraps=req.frp_wraps,
+        steel_jackets=req.steel_jackets,
+        shear_walls=req.shear_walls,
+        brbs=req.brbs,
+        ferrocement=req.ferrocement,
+        footing_enlargements=footing_specs,
     )
-    res = await asyncio.to_thread(
-        run_simulation,
-        building,
-        gm,
-        retrofit_plan=plan,
-        bidirectional=True,
-        excitation_angle_deg=0.0,
-        site_class=site_class,
-        aftershock=aftershock,
-        city_id=req.city_id,
-        risk_category=req.risk_category or "II",
-        masonry_infill=bool(req.masonry_infill) if req.masonry_infill is not None else False,
-    )
+    try:
+        res = await asyncio.to_thread(
+            run_simulation,
+            building,
+            gm,
+            retrofit_plan=plan,
+            bidirectional=True,
+            excitation_angle_deg=0.0,
+            site_class=site_class,
+            aftershock=aftershock,
+            city_id=req.city_id,
+            risk_category=req.risk_category or "II",
+            masonry_infill=bool(req.masonry_infill) if req.masonry_infill is not None else False,
+            shear_checks_enabled=req.shear_checks_enabled,
+            ssi_enabled=req.ssi_enabled or bool(footing_specs),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     iteration = int(ctx["next_iteration"])
     label = (
@@ -1640,6 +1676,7 @@ async def api_session_simulate_custom(
         dampers=dampers_dump,
         jackets=jackets_dump,
         base_isolation=iso_dump,
+        retrofit_plan=plan.model_dump(),
         source_ifc_path=ctx["source_ifc_path"],
         boq=res.boq,
         summary=summary,
@@ -1679,130 +1716,47 @@ async def api_session_simulate_custom(
 async def api_session_copilot(
     session_id: str, req: CopilotRequest
 ) -> dict[str, Any]:
-    """Run a conversational Structural Copilot turn for an existing session."""
+    """Run a conversational Structural Copilot turn (English or Urdu) for an existing session."""
     if not run_store.list_session_runs(session_id):
         raise HTTPException(
             status_code=404, detail=f"Session '{session_id}' not found."
         )
     from agent.copilot import run_copilot_turn
 
+    lang = (req.language or "en").strip().lower()
+    is_urdu = lang.startswith("ur")
+    prompt_msg = req.message
+    if is_urdu and req.response_instruction:
+        prompt_msg = f"{req.message}\n\n[{req.response_instruction}]"
+
     try:
-        return await run_copilot_turn(session_id, req.message, req.active_run_id)
+        resp = await run_copilot_turn(session_id, prompt_msg, req.active_run_id)
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-
-@app.get("/api/portfolio/presets")
-def api_portfolio_presets() -> dict[str, Any]:
-    """Return municipal portfolio building presets and USD->PKR conversion rate."""
-    presets = {
-        k: {
-            **v,
-            "building_spec": (
-                v["building_spec"].model_dump()
-                if hasattr(v.get("building_spec"), "model_dump")
-                else v.get("building_spec")
-            ),
-        }
-        for k, v in MUNICIPAL_PORTFOLIO_PRESETS.items()
-    }
-    return {"presets": presets, "usd_to_pkr": USD_TO_PKR}
-
-
-@app.post("/api/portfolio/triage")
-async def api_portfolio_triage(req: PortfolioTriageRequest) -> dict[str, Any]:
-    """Run parallel OpenSeesPy evaluation + exact 0/1 Knapsack municipal grant triage."""
-    if req.budget_usd is not None:
-        resolved_budget_usd = float(req.budget_usd)
-    elif req.budget_pkr is not None:
-        resolved_budget_usd = round(float(req.budget_pkr) / USD_TO_PKR, 2)
-    else:
-        resolved_budget_usd = 15000.0
-
-    custom_building_spec: dict[str, Any] | None = None
-    custom_building_name: str | None = None
-    if req.include_active_session_id:
-        ctx = run_store.get_session_context(req.include_active_session_id)
-        if ctx is not None:
-            custom_building_spec = ctx["building_spec"]
-            custom_building_name = str(
-                custom_building_spec.get("name")
-                or custom_building_spec.get("id")
-                or "Active Custom Building"
-            )
-
-    try:
-        result = await asyncio.to_thread(
-            run_municipal_portfolio_triage,
-            budget_usd=resolved_budget_usd,
-            ground_motion_id=req.ground_motion_id,
-            objective=req.objective,
-            custom_building_spec=custom_building_spec,
-            custom_building_name=custom_building_name,
-            forbid_story1_braces=req.forbid_story1_braces,
+    resp["language"] = "ur" if is_urdu else "en"
+    if is_urdu and resp.get("copilot_mode") == "offline_parser":
+        target_run = resp.get("created_run") or run_store.get_run(req.active_run_id or "") or run_store.list_session_runs(session_id)[-1]
+        s = (target_run or {}).get("summary") or {}
+        drift = float(s.get("max_drift_pct", 0.0))
+        cost = float(s.get("estimated_retrofit_cost_usd", 0.0))
+        passes = bool(s.get("passes_code", False))
+        status_ur = "پاس (BCP-2021 کے مطابق)" if passes else "فیل (حد سے زیادہ ڈرفٹ)"
+        urdu_summary = (
+            f"اردو خلاصہ — فعال ڈیزائن ({(target_run or {}).get('run_id', '')}): "
+            f"زیادہ سے زیادہ انٹراسٹوری ڈرفٹ {drift:.2f}% ({status_ur})، "
+            f"تخمینی لاگت ${cost:,.0f} USD۔ "
         )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    run_store.save_portfolio(result)
-    return result
-
-
-@app.get("/api/portfolio/{portfolio_id}")
-def api_portfolio_get(portfolio_id: str) -> dict[str, Any]:
-    """Return a persisted municipal portfolio triage result by portfolio_id."""
-    data = run_store.get_portfolio(portfolio_id)
-    if data is None:
-        raise HTTPException(
-            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
-        )
-    return data
+        if resp.get("red_team_report"):
+            rt_ok = bool(resp["red_team_report"].get("red_team_passed"))
+            urdu_summary += f"ریڈ ٹیم 4-زلزلہ اسٹریس ٹیسٹ: {'پاس' if rt_ok else 'فیل'}۔ "
+        resp["reply_text"] = urdu_summary + "\n" + str(resp.get("reply_text", ""))
+    resp["reply"] = resp.get("reply_text", "")
+    resp["mode"] = resp.get("copilot_mode", "")
+    return resp
 
 
-@app.post("/api/portfolio/{portfolio_id}/reallocate")
-def api_portfolio_reallocate(
-    portfolio_id: str, req: PortfolioReallocateRequest
-) -> dict[str, Any]:
-    """Re-solve exact 0/1 Knapsack live on persisted buildings without re-running OpenSeesPy."""
-    data = run_store.get_portfolio(portfolio_id)
-    if data is None:
-        raise HTTPException(
-            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
-        )
-
-    knapsack_out = solve_municipal_knapsack(
-        data.get("buildings", []),
-        req.budget_usd,
-        req.objective,
-    )
-    data["objective"] = req.objective
-    data["summary"] = knapsack_out["summary"]
-    data["buildings"] = knapsack_out["buildings"]
-    run_store.save_portfolio(data)
-    return data
-
-
-@app.get("/api/portfolio/{portfolio_id}/export-pdf")
-def api_portfolio_export_pdf(
-    portfolio_id: str,
-    currency: Literal["PKR", "USD"] = Query(default="PKR"),
-) -> FileResponse:
-    """Generate and download a stamped Municipal Seismic Triage PDF brief."""
-    data = run_store.get_portfolio(portfolio_id)
-    if data is None:
-        raise HTTPException(
-            status_code=404, detail=f"Portfolio '{portfolio_id}' not found."
-        )
-
-    out_pdf = EXPORTS_DIR / f"SeismicGuard_District_Triage_{portfolio_id}.pdf"
-    generate_portfolio_triage_pdf(data, str(out_pdf), currency=currency)
-    return FileResponse(
-        path=str(out_pdf),
-        media_type="application/pdf",
-        filename=f"SeismicGuard_District_Triage_{portfolio_id}.pdf",
-    )
+# Municipal portfolio endpoints live in api/portfolio_routes.py (included via app.include_router)
 
 
 # ---------------------------------------------------------------------------
@@ -1866,280 +1820,62 @@ def _merge_preset_with_live_osm(
     }
 
 
-def _evaluate_city_map_payload(
-    scene: dict[str, Any],
-    *,
-    pga_g: float | None,
-    site_class: str | None,
-    budget_usd: float,
-) -> dict[str, Any]:
-    """Run Tier 1 SDOF + BCP-2021 triage + hazard enrichment on a city map scene."""
-    resolved_pga = (
-        float(pga_g) if pga_g is not None else float(scene["default_pga_g"])
-    )
-    resolved_site = (
-        (site_class or str(scene["default_site_class"])).strip().upper()
-    )
-    if resolved_site not in SITE_CLASSES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported site_class '{resolved_site}'. Valid: {sorted(SITE_CLASSES)}",
-        )
+class NegotiateRequest(BaseModel):
+    option_id: str
+    relaxed_constraints: dict[str, Any] = Field(default_factory=dict)
+    recommended_run_id: str | None = None
 
-    triage = evaluate_city_triage(
-        scene.get("buildings", []),
-        pga_g=resolved_pga,
-        site_class=resolved_site,
-        budget_usd=budget_usd,
-    )
-    city_id = str(scene.get("city_id") or "").strip().lower()
-    bcp_hazard = (
-        compute_bcp2021_hazard(city_id=city_id, site_class=resolved_site)
-        if city_id in PAKISTAN_CITIES
-        else None
-    )
+
+@app.get("/api/memory")
+def api_get_memory(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    """Return stored cross-session episodic engineering lessons."""
+    lessons = run_store.list_memory_lessons(limit=limit)
     return {
-        **scene,
-        "pga_g": resolved_pga,
-        "site_class": resolved_site,
-        "budget_usd": float(budget_usd),
-        "buildings": triage["buildings"],
-        "summary": triage["summary"],
-        "bcp_hazard": bcp_hazard,
-        "usd_to_pkr": USD_TO_PKR,
+        "count": len(lessons),
+        "backend": run_store.db_backend,
+        "lessons": lessons,
     }
 
 
-def _fetch_ground_tile_bytes(lat: float, lon: float, zoom: int, style: str) -> bytes | None:
-    """Fetch satellite or street map tile bytes from Google Static Maps, ESRI, or CartoDB."""
-    google_key = (os.getenv("GOOGLE_MAPS_API_KEY") or "").strip()
-    if google_key and not google_key.lower().startswith("your_"):
-        maptype = "roadmap" if style == "street" else "satellite"
-        url = (
-            "https://maps.googleapis.com/maps/api/staticmap"
-            f"?center={lat:.6f},{lon:.6f}&zoom={zoom}&size=512x512&scale=2"
-            f"&maptype={maptype}&format=png&key={urllib.parse.quote(google_key)}"
-        )
-    else:
-        n = 1 << zoom
-        xtile = max(0, min(n - 1, int((lon + 180.0) / 360.0 * n)))
-        lat_clamped = max(-85.05112878, min(85.05112878, lat))
-        lat_rad = math.radians(lat_clamped)
-        ytile = max(
-            0,
-            min(
-                n - 1,
-                int((1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n),
-            ),
-        )
-        if style == "street":
-            url = f"https://basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{xtile}/{ytile}@2x.png"
-        else:
-            url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ytile}/{xtile}"
+@app.post("/api/sessions/{session_id}/negotiate")
+def api_negotiate_session(session_id: str, req: NegotiateRequest) -> dict[str, Any]:
+    """Apply a user-selected constraint relaxation, promote the certified winner, and record memory."""
+    ctx = run_store.get_session_context(session_id)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
 
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "SeismicGuard-Tier1-CityMap/1.0"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=3.0) as resp:
-            if getattr(resp, "status", 200) != 200:
-                return None
-            data = resp.read()
-            return data if data else None
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-        return None
-
-
-@app.get("/api/city-map/presets")
-def api_city_map_presets() -> dict[str, Any]:
-    """Return metadata for all 6 Pakistani Tier 1 City Map presets."""
-    return {
-        "presets": list_city_map_presets(),
-        "usd_to_pkr": USD_TO_PKR,
-    }
-
-
-@app.get("/api/city-map/preset/{preset_id}")
-async def api_city_map_preset_detail(
-    preset_id: str,
-    pga_g: float | None = Query(default=None, ge=0.05, le=1.5),
-    site_class: SiteClass | None = Query(default=None),
-    budget_usd: float = Query(default=55000.0, ge=0.0),
-    live_osm: bool = Query(default=False),
-) -> dict[str, Any]:
-    """Return high-detail urban preset + Tier 1 triage (<30 ms), optionally merged with live Overpass OSM."""
-    try:
-        preset = get_city_map_preset(preset_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    if live_osm:
-        if preset["id"] == "air_uni_kharian":
-            osm_data = await asyncio.to_thread(fetch_air_uni_kharian_osm, 420)
-        else:
-            osm_data = await asyncio.to_thread(
-                fetch_osm_neighborhood,
-                float(preset["lat"]),
-                float(preset["lon"]),
-                280,
-            )
-        preset = _merge_preset_with_live_osm(preset, osm_data)
-
-    return _evaluate_city_map_payload(
-        preset,
-        pga_g=pga_g,
-        site_class=site_class,
-        budget_usd=budget_usd,
-    )
-
-
-@app.post("/api/city-map/fetch-osm")
-async def api_city_map_fetch_osm(req: CityMapFetchOsmRequest) -> dict[str, Any]:
-    """Fetch Overpass OSM neighborhood (with deterministic offline fallback) and run Tier 1 triage."""
-    neighborhood = await asyncio.to_thread(
-        fetch_osm_neighborhood,
-        req.lat,
-        req.lon,
-        req.radius_m,
-    )
-    return _evaluate_city_map_payload(
-        neighborhood,
-        pga_g=req.pga_g,
-        site_class=req.site_class,
-        budget_usd=req.budget_usd,
-    )
-
-
-@app.post("/api/city-map/triage")
-def api_city_map_triage(req: CityMapTriageRequest) -> dict[str, Any]:
-    """Run ultra-fast (<15 ms) Tier 1 SDOF fragility + density knapsack recalculation."""
-    triage = evaluate_city_triage(
-        req.buildings,
-        pga_g=req.pga_g,
-        site_class=req.site_class,
-        budget_usd=req.budget_usd,
-    )
-    return {
-        **triage,
-        "pga_g": float(req.pga_g),
-        "site_class": req.site_class,
-        "budget_usd": float(req.budget_usd),
-        "usd_to_pkr": USD_TO_PKR,
-    }
-
-
-@app.get("/api/city-map/ground-tile")
-async def api_city_map_ground_tile(
-    lat: float = Query(..., ge=-90.0, le=90.0),
-    lon: float = Query(..., ge=-180.0, le=180.0),
-    zoom: int = Query(default=16, ge=1, le=20),
-    style: Literal["satellite", "street"] = Query(default="satellite"),
-) -> Response:
-    """Fetch and cache a satellite or street ground tile (returns 204 if offline)."""
-    clean_style = "street" if style == "street" else "satellite"
-    cache_key = (round(float(lat), 4), round(float(lon), 4), int(zoom), clean_style)
-    cached = _GROUND_TILE_CACHE.get(cache_key)
-    if cached is not None:
-        return Response(
-            content=cached,
-            media_type="image/png",
-            headers={"Cache-Control": "public, max-age=3600"},
-        )
-
-    tile_bytes = await asyncio.to_thread(
-        _fetch_ground_tile_bytes, float(lat), float(lon), int(zoom), clean_style
-    )
-    if not tile_bytes:
-        return Response(status_code=204)
-
-    if len(_GROUND_TILE_CACHE) >= 256:
-        _GROUND_TILE_CACHE.clear()
-    _GROUND_TILE_CACHE[cache_key] = tile_bytes
-    return Response(
-        content=tile_bytes,
-        media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
-    )
-
-
-@app.post("/api/city-map/enter-tier2")
-async def api_city_map_enter_tier2(req: CityMapEnterTier2Request) -> dict[str, Any]:
-    """Convert any Tier 1 building footprint into an IFC4 digital twin and run full Tier 2 OpenSeesPy audit."""
-    if not req.building:
-        raise HTTPException(status_code=400, detail="building payload must not be empty.")
-
-    building_spec = building_footprint_to_spec(req.building)
-    resolved_city_id = (
-        req.city_id.strip().lower()
-        if req.city_id and req.city_id.strip().lower() in PAKISTAN_CITIES
-        else None
-    )
-    resolved_site = req.site_class.strip().upper()
-    if resolved_site not in SITE_CLASSES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported site_class '{req.site_class}'.",
-        )
-
-    gm_id = (
-        req.ground_motion_id.strip()
-        if req.ground_motion_id and req.ground_motion_id.strip()
-        else (
-            str(req.building.get("default_ground_motion_id") or "").strip()
-            or (
-                str(PAKISTAN_CITIES[resolved_city_id]["default_ground_motion_id"])
-                if resolved_city_id
-                else "islamabad_margalla_z3"
-            )
-        )
-    )
-    try:
-        gm = get_ground_motion(gm_id)
-        bcp_hazard = (
-            compute_bcp2021_hazard(
-                city_id=resolved_city_id,
-                site_class=resolved_site,
-                risk_category="II",
-            )
-            if resolved_city_id
-            else None
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    safe_bid = building_spec.id or f"bldg_{uuid4().hex[:6]}"
-    ifc_path = UPLOADS_DIR / f"city_{safe_bid}.ifc"
-    generate_ifc_from_spec(building_spec, str(ifc_path))
-    ifc_rel_path = ifc_path.relative_to(BASE_DIR).as_posix()
-
-    resolved_forbid_s1 = (
-        bool(req.forbid_story1_braces)
-        if req.forbid_story1_braces is not None
-        else bool(
-            req.building.get(
-                "has_open_ground_floor", req.building.get("soft_story", False)
-            )
-        )
-    )
-    session_id = f"city_{safe_bid}_{uuid4().hex[:6]}"
-
-    result = await asyncio.to_thread(
-        _execute_quick_compare,
-        building=building_spec,
-        gm=gm,
+    updated_constraints = {**(ctx.get("constraints") or {}), **(req.relaxed_constraints or {})}
+    run_store.update_session_constraints(
         session_id=session_id,
-        source_ifc_path=ifc_rel_path,
-        forbid_story1_braces=resolved_forbid_s1,
-        target_drift_pct=2.0,
-        max_base_shear_ratio=None,
-        site_class=resolved_site,
-        aftershock=False,
-        city_id=resolved_city_id,
-        risk_category="II",
-        masonry_infill=req.masonry_infill,
-        bcp_hazard=bcp_hazard,
+        updated_constraints=updated_constraints,
+        winning_run_id=req.recommended_run_id,
     )
-    result["ifc_path"] = ifc_rel_path
-    result["forbid_story1_braces"] = resolved_forbid_s1
-    return result
+    pareto = compute_pareto_frontier(session_id)
+
+    runs = run_store.list_session_runs(session_id)
+    active_run_id = req.recommended_run_id or pareto.get("winner_run_id")
+    winning_run = next((r for r in runs if r.get("run_id") == active_run_id), None)
+    memory_saved: dict[str, Any] = {"saved": False}
+    if winning_run:
+        from agent.memory import record_engineering_lesson
+
+        building = BuildingSpec.model_validate(ctx["building_spec"])
+        memory_saved = record_engineering_lesson(
+            session_id=session_id,
+            building_spec=building,
+            winning_run=winning_run,
+            rejected_runs=[],
+            site_class=ctx.get("site_class", "D"),
+            city_id=(ctx.get("baseline_run") or {}).get("summary", {}).get("city_id"),
+            constraints=updated_constraints,
+        )
+
+    return {
+        "session_id": session_id,
+        "status": "negotiated",
+        "option_id": req.option_id,
+        "updated_constraints": updated_constraints,
+        "active_run_id": active_run_id,
+        "pareto": pareto,
+        "memory_saved": memory_saved,
+    }

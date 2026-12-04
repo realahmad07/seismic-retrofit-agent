@@ -42,6 +42,9 @@ const state = {
   pushoverData: null,
 };
 
+// Shared handle for the modular browser scripts under /static/js/ (advanced_lab, auth_workflow).
+window.SGApp = { state };
+
 const el = {
   canvas: document.getElementById("viewport"),
   splitOverlay: document.getElementById("split-overlay"),
@@ -2829,7 +2832,15 @@ function launchAutonomousAgent() {
   es.onmessage = async (msg) => {
     const ev = JSON.parse(msg.data);
     const agent = ev.agent || null;
-    if (ev.type === "tool_call") {
+    if (ev.event === "memory_hit") {
+      renderMemoryHitCard(ev);
+    } else if (ev.event === "tournament_start") {
+      ensureTournamentCard();
+    } else if (ev.event === "specialist_result") {
+      updateTournamentSpecialist(ev);
+    } else if (ev.event === "infeasibility_negotiation") {
+      renderInfeasibilityNegotiationCard(ev);
+    } else if (ev.type === "tool_call") {
       appendTrace("tool-call", `CALL ${ev.name}(${JSON.stringify(ev.args)})`, agent);
     } else if (ev.type === "tool_result") {
       const res = ev.result || {};
@@ -4114,8 +4125,9 @@ async function submitCopilotPrompt(message) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        message: prompt,
+        message: window.SGI18n ? window.SGI18n.copilotMessage(prompt) : prompt,
         active_run_id: state.activeRun?.run_id || null,
+        ...(window.SGI18n ? window.SGI18n.copilotPayload(prompt) : { language: "en" }),
       }),
     });
     const data = await resp.json();
@@ -4124,9 +4136,9 @@ async function submitCopilotPrompt(message) {
       return;
     }
 
-    const modeRaw = String(data.mode || data.engine || data.backend || "").toLowerCase();
+    const modeRaw = String(data.copilot_mode || data.mode || data.engine || data.backend || "").toLowerCase();
     const badgeAuthor = modeRaw.includes("gemini") || modeRaw.includes("adk") ? "copilot_adk" : "copilot_local";
-    const replyText = data.reply || data.message || data.text || "Copilot action completed.";
+    const replyText = data.reply_text || data.reply || data.message || data.text || "Copilot action completed.";
     appendTrace("role-architect", replyText, badgeAuthor);
 
     if (data.pareto) state.pareto = data.pareto;
@@ -4216,7 +4228,7 @@ function setCurrency(curr) {
   } else if (state.portfolioPresets?.presets) {
     renderDistrictPresetsPreview(state.portfolioPresets.presets);
   }
-  window.refreshCityMapCurrency?.(state.currency);
+  
 }
 
 function populateDistrictGroundMotions() {
@@ -4322,7 +4334,7 @@ function setWorkspaceMode(mode) {
 
   window.setCityMapActive?.(isCityMap);
   if (isCityMap) {
-    window.refreshCityMapCurrency?.(state.currency);
+    
   }
 
   if (isDistrict) {
@@ -4356,51 +4368,6 @@ function updateCityLinkBanner(spec) {
 }
 
 /** Bridge from Tier 1 City Map into Tier 2 Building Audit Split Compare. */
-window.loadTier2SessionFromCityMap = async function loadTier2SessionFromCityMap(data) {
-  if (!data?.session_id) return;
-  const viewportWrap = document.getElementById("viewport-wrap");
-  const cityOverlay = el.cityMapOverlay || document.getElementById("city-map-overlay");
-
-  viewportWrap?.classList.add("is-fading");
-  cityOverlay?.classList.add("is-fading");
-
-  try {
-    await refreshSessions();
-    await loadSessionDetail(data.session_id);
-    const spec = data.building_spec || state.activeRun?.building_spec;
-    updateCityLinkBanner(spec);
-    const buildingName = spec?.name;
-    if (buildingName && el.contextLabel) {
-      const gmId = state.activeRun?.ground_motion_id || spec?.ground_motion_id || "";
-      el.contextLabel.textContent = gmId ? `${buildingName} @ ${gmId}` : buildingName;
-    }
-
-    if (el.btnViewSplit) {
-      el.btnViewSplit.click();
-    } else {
-      state.viewMode = "split";
-      updateSplitOverlayGeometry();
-    }
-
-    if (el.btnWsBuilding) {
-      el.btnWsBuilding.click();
-    } else {
-      setWorkspaceMode("building");
-    }
-
-    updateFrameBounds(primarySlot);
-    frameBuildingCamera(state.viewMode === "split");
-    requestAnimationFrame(() => {
-      updateFrameBounds(primarySlot);
-      frameBuildingCamera(state.viewMode === "split");
-      viewportWrap?.classList.remove("is-fading");
-    });
-  } catch (err) {
-    cityOverlay?.classList.remove("is-fading");
-    viewportWrap?.classList.remove("is-fading");
-    throw err;
-  }
-};
 
 el.btnVerifySyncCity?.addEventListener("click", () => {
   const spec = state.activeRun?.building_spec;
@@ -5134,3 +5101,115 @@ el.btnToggleClauses?.addEventListener("click", () => {
 });
 
 init();
+
+// Step 16: Episodic Memory Hit, 3-Specialist Parallel Tournament & Infeasibility Negotiation Renderers
+function renderMemoryHitCard(payload) {
+  if (!el.traceLog) return;
+  const lessons = payload?.lessons || [];
+  if (!lessons.length) return;
+  const top = lessons[0];
+  const backend = String(payload.backend || "sqlite").toUpperCase();
+  const card = document.createElement("div");
+  card.className = "memory-hit-card";
+  card.innerHTML = `
+    <div class="memory-hit-head">EPISODIC MEMORY HIT · ${payload.memory_hits} VERIFIED CASE(S) · ${backend}</div>
+    <div class="mono-xs">${Math.round((top.similarity_score || 0) * 100)}% match · ${top.winning_tech} · ${top.lesson_text}</div>
+  `;
+  el.traceLog.appendChild(card);
+  el.traceLog.scrollTop = el.traceLog.scrollHeight;
+}
+
+function ensureTournamentCard() {
+  if (!el.traceLog) return null;
+  let card = el.traceLog.querySelector(".tournament-card");
+  if (!card) {
+    card = document.createElement("div");
+    card.className = "tournament-card";
+    card.innerHTML = `
+      <div class="tournament-title">ADK PARALLEL TOURNAMENT (3 SPECIALISTS)</div>
+      <div class="tournament-grid">
+        <div class="spec-col spec-cost" data-spec="COST_HAWK"><div class="spec-name">COST HAWK</div><div class="mono-xs muted">Running...</div></div>
+        <div class="spec-col spec-open" data-spec="OPEN_BAY"><div class="spec-name">OPEN BAY</div><div class="mono-xs muted">Running...</div></div>
+        <div class="spec-col spec-res" data-spec="RESILIENCE"><div class="spec-name">RESILIENCE</div><div class="mono-xs muted">Running...</div></div>
+      </div>
+    `;
+    el.traceLog.appendChild(card);
+    el.traceLog.scrollTop = el.traceLog.scrollHeight;
+  }
+  return card;
+}
+
+function updateTournamentSpecialist(payload) {
+  const card = ensureTournamentCard();
+  if (!card) return;
+  const tag = payload.specialist_tag || "COST_HAWK";
+  const col = card.querySelector(`.spec-col[data-spec="${tag}"]`);
+  if (!col) return;
+  const badgeCls = payload.passes_code ? "badge-pass" : "badge-fail";
+  const badgeTxt = payload.passes_code ? "PASS" : "FAIL";
+  const costTxt = typeof formatMoney === "function" ? formatMoney(payload.cost_usd || 0) : `$${Math.round(payload.cost_usd || 0)}`;
+  col.innerHTML = `
+    <div class="spec-name">${tag.replace("_", " ")}</div>
+    <div class="mono-xs">${Number(payload.max_drift_pct || 0).toFixed(2)}% · ${costTxt}</div>
+    <span class="micro-badge ${badgeCls}">${badgeTxt}</span>
+  `;
+  col.onclick = () => {
+    if (payload.run_id && typeof selectRunById === "function") {
+      selectRunById(payload.run_id);
+    }
+  };
+}
+
+function renderInfeasibilityNegotiationCard(payload) {
+  if (!el.traceLog || !payload?.infeasible) return;
+  const card = document.createElement("div");
+  card.className = "negotiation-card";
+  const optsHtml = (payload.options || [])
+    .map((opt) => {
+      const costTxt = typeof formatMoney === "function" ? formatMoney(opt.projected_cost_usd || 0) : `$${Math.round(opt.projected_cost_usd || 0)}`;
+      return `
+        <button class="neg-opt-btn" type="button" data-opt-id="${opt.id}">
+          <div>
+            <div style="font-weight:600; font-size:11px;">${opt.title} <span class="micro-badge badge-neutral">${opt.badge}</span></div>
+            <div class="mono-xs muted">${Number(opt.projected_drift_pct || 0).toFixed(2)}% drift · ${costTxt}</div>
+          </div>
+          <span class="micro-badge badge-cobalt">APPLY</span>
+        </button>
+      `;
+    })
+    .join("");
+  card.innerHTML = `
+    <div class="negotiation-title">CONSTRAINTS PHYSICALLY INFEASIBLE — CHOOSE RELAXATION</div>
+    <div class="mono-xs">${payload.proof_summary || ""}</div>
+    <div class="negotiation-options">${optsHtml}</div>
+  `;
+  card.querySelectorAll(".neg-opt-btn").forEach((btn, idx) => {
+    btn.addEventListener("click", async () => {
+      const opt = (payload.options || [])[idx];
+      if (!opt || !state.activeSessionId) return;
+      const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/negotiate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          option_id: opt.id,
+          relaxed_constraints: opt.relaxed_constraints || {},
+          recommended_run_id: opt.recommended_run_id || null,
+        }),
+      });
+      if (resp.ok) {
+        const res = await resp.json();
+        btn.classList.add("approved");
+        const badge = btn.querySelector(".badge-cobalt");
+        if (badge) {
+          badge.className = "micro-badge badge-pass";
+          badge.textContent = "APPROVED";
+        }
+        if (res.active_run_id && typeof selectRunById === "function") {
+          selectRunById(res.active_run_id);
+        }
+      }
+    });
+  });
+  el.traceLog.appendChild(card);
+  el.traceLog.scrollTop = el.traceLog.scrollHeight;
+}

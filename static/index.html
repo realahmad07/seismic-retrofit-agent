@@ -7,6 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&amp;display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
   <script type="importmap">
     {
@@ -134,11 +135,21 @@
       <div class="segmented segmented-inline header-seg" role="tablist" aria-label="Workspace Mode">
         <button id="btn-ws-building" class="seg-btn active" type="button">Building Audit</button>
         <button id="btn-ws-district" class="seg-btn" type="button">District Triage</button>
-        <button id="btn-ws-citymap" class="seg-btn" type="button">City Map (Tier 1)</button>
       </div>
     </div>
     <div id="active-context-label" class="header-center mono-sm">Loading catalog...</div>
     <div class="header-right">
+      <div class="segmented segmented-inline header-lang-seg" role="group" aria-label="Language">
+        <button id="btn-lang-en" class="seg-btn active" type="button" aria-pressed="true" lang="en">EN</button>
+        <button id="btn-lang-ur" class="seg-btn lang-ur-btn" type="button" aria-pressed="false" lang="ur">اردو</button>
+      </div>
+      <button id="btn-adv-lab" class="btn-header" type="button" title="Advanced Engineering &amp; Field Suite">Advanced Lab</button>
+      <button id="btn-versions" class="btn-header" type="button" title="Design version history">Versions</button>
+      <button id="btn-jobs" class="btn-header" type="button" title="Background jobs">Jobs <span id="jobs-count" class="mono-xs">0</span></button>
+      <span id="auth-pill" class="micro-badge badge-neutral">Guest</span>
+      <span id="pec-stamp-badge" class="micro-badge badge-neutral hidden"></span>
+      <button id="btn-approve-open" class="btn-header hidden" type="button">PEC Reviewer Sign-Off</button>
+      <button id="btn-auth" class="btn-header" type="button">Sign In</button>
       <div class="segmented segmented-inline header-curr-seg" role="tablist" aria-label="Display Currency">
         <button id="btn-curr-usd" class="seg-btn active" type="button">USD</button>
         <button id="btn-curr-pkr" class="seg-btn" type="button">PKR</button>
@@ -154,13 +165,6 @@
 
   <!-- Left Architectural Control Rail -->
   <aside class="hud-rail hud-left hud-panel custom-scroll">
-    <div id="city-link-banner" class="city-link-banner hidden">
-      <div id="city-link-label" class="mono-xs">LINKED CITY ASSET: —</div>
-      <div class="city-link-actions">
-        <button id="btn-verify-sync-city" class="btn btn-emerald btn-compact" type="button">✓ Verify &amp; Sync to City Map</button>
-        <button id="btn-return-city-map" class="btn btn-secondary btn-compact" type="button">← Return to City Map</button>
-      </div>
-    </div>
     <div class="rail-section">
       <span class="section-label">STRUCTURE SOURCE</span>
       <div class="segmented segmented-3" role="tablist">
@@ -882,7 +886,181 @@
     </div>
   </div>
 
+  <!-- Advanced Engineering & Field Suite Drawer -->
+  <section id="adv-lab-drawer" class="adv-lab-drawer hud-panel hidden" aria-label="Advanced Engineering and Field Suite">
+    <div class="adv-lab-head">
+      <span class="section-label" style="margin:0;">ADVANCED ENGINEERING &amp; FIELD SUITE</span>
+      <div class="adv-lab-head-actions">
+        <button id="btn-job-uq" class="btn-header" type="button" title="Queue Monte Carlo UQ as a background job">Queue UQ Job</button>
+        <button id="btn-job-suite" class="btn-header" type="button">Queue Suite Job</button>
+        <button id="btn-job-nsga2" class="btn-header" type="button">Queue NSGA-II Job</button>
+        <button id="btn-close-adv-lab" class="btn-header" type="button">Close</button>
+      </div>
+    </div>
+    <div class="right-tabs adv-lab-tabs">
+      <button id="labtab-retrofit" class="right-tab active" type="button">Retrofit</button>
+      <button id="labtab-hazard" class="right-tab" type="button">Hazard &amp; UQ</button>
+      <button id="labtab-optimize" class="right-tab" type="button">Optimizer &amp; Codes</button>
+      <button id="labtab-losses" class="right-tab" type="button">Losses &amp; Post-EQ</button>
+      <button id="labtab-shm" class="right-tab" type="button">SHM &amp; BOQ</button>
+    </div>
+    <div class="adv-lab-body custom-scroll">
+      <div id="labpanel-retrofit" class="lab-panel">
+        <div id="lab-retrofit-options" class="lab-opt-grid"></div>
+        <div class="lab-row">
+          <label class="mini-field"><span class="mono-xs muted">Target story</span><input id="lab-rt-story" class="hud-input mono-xs" type="number" min="1" value="1" /></label>
+          <label class="checkbox-row"><input id="chk-ssi" type="checkbox" /><span>SSI Soil Springs</span></label>
+          <label class="checkbox-row"><input id="chk-shear-checks" type="checkbox" checked /><span>Shear / Joint Checks</span></label>
+        </div>
+        <button id="btn-lab-run-retrofit" class="btn btn-primary btn-compact" type="button">Run Expanded Retrofit</button>
+        <div id="lab-retrofit-out" class="lab-out"></div>
+      </div>
+      <div id="labpanel-hazard" class="lab-panel hidden">
+        <button id="btn-lab-run-suite" class="btn btn-primary btn-compact" type="button">Run 7-Record Suite</button>
+        <div id="lab-suite-out" class="lab-out"></div>
+        <div class="lab-row">
+          <label class="mini-field"><span class="mono-xs muted">LHS samples</span><input id="lab-uq-n" class="hud-input mono-xs" type="number" min="4" max="200" value="16" /></label>
+          <button id="btn-lab-run-uq" class="btn btn-primary btn-compact" type="button">Run Monte Carlo UQ</button>
+        </div>
+        <div id="lab-uq-out" class="lab-out"></div>
+      </div>
+      <div id="labpanel-optimize" class="lab-panel hidden">
+        <button id="btn-lab-run-nsga2" class="btn btn-primary btn-compact" type="button">Run NSGA-II Optimizer</button>
+        <div id="lab-nsga-out" class="lab-out"></div>
+        <div class="lab-row">
+          <input id="inp-code-query" class="hud-input" type="text" placeholder="Search BCP-2021 / ACI 318 / ASCE 41 clauses..." />
+          <button id="btn-lab-search-codes" class="btn btn-secondary btn-compact" type="button">Search Codes</button>
+        </div>
+        <div id="lab-codes-out" class="lab-out"></div>
+        <button id="btn-lab-run-eval" class="btn btn-secondary btn-compact" type="button">Run ADK Eval Guardrail</button>
+        <div id="lab-eval-out" class="lab-out"></div>
+      </div>
+      <div id="labpanel-losses" class="lab-panel hidden">
+        <div class="lab-row">
+          <select id="select-occupancy" class="hud-select">
+            <option value="commercial" selected>Commercial</option>
+            <option value="residential">Residential</option>
+            <option value="school">School</option>
+            <option value="hospital">Hospital</option>
+            <option value="industrial">Industrial</option>
+          </select>
+          <button id="btn-lab-run-p58" class="btn btn-primary btn-compact" type="button">Run FEMA P-58 + REDi</button>
+        </div>
+        <div id="lab-p58-out" class="lab-out"></div>
+        <div class="lab-row">
+          <label class="mini-field"><span class="mono-xs muted">Crack (mm)</span><input id="lab-obs-crack" class="hud-input mono-xs" type="number" min="0" step="0.5" value="2" /></label>
+          <label class="mini-field"><span class="mono-xs muted">Residual drift %</span><input id="lab-obs-drift" class="hud-input mono-xs" type="number" min="0" step="0.1" value="0.3" /></label>
+        </div>
+        <div class="lab-row">
+          <label class="checkbox-row"><input id="lab-obs-spall" type="checkbox" /><span>Column spalling</span></label>
+          <label class="checkbox-row"><input id="lab-obs-buckle" type="checkbox" /><span>Rebar buckling</span></label>
+          <label class="checkbox-row"><input id="lab-obs-fall" type="checkbox" /><span>Falling hazard</span></label>
+        </div>
+        <div class="lab-row">
+          <button id="btn-lab-run-atc20" class="btn btn-primary btn-compact" type="button">Run ATC-20 Placard</button>
+          <button id="btn-lab-prioritize" class="btn btn-secondary btn-compact" type="button">Prioritize Inspections</button>
+        </div>
+        <div id="lab-atc-out" class="lab-out"></div>
+        <div id="lab-prio-out" class="lab-out"></div>
+      </div>
+      <div id="labpanel-shm" class="lab-panel hidden">
+        <div class="lab-row">
+          <button id="btn-lab-shm-sample" class="btn btn-secondary btn-compact" type="button">Load Sample Phone Data</button>
+          <button id="btn-lab-shm-upload" class="btn btn-secondary btn-compact" type="button">Upload Phone CSV</button>
+          <input id="lab-shm-file" type="file" accept=".csv,.txt,.json" hidden />
+        </div>
+        <div class="lab-row">
+          <label class="mini-field"><span class="mono-xs muted">Target T1 (s)</span><input id="lab-shm-t1" class="hud-input mono-xs" type="number" min="0.05" step="0.05" value="0.45" /></label>
+          <button id="btn-lab-shm-calibrate" class="btn btn-primary btn-compact" type="button">Calibrate T1</button>
+        </div>
+        <div id="lab-shm-out" class="lab-out"></div>
+        <div class="lab-row">
+          <select id="select-province" class="hud-select">
+            <option value="Punjab" selected>Punjab</option>
+            <option value="KP">Khyber Pakhtunkhwa</option>
+            <option value="Sindh">Sindh</option>
+            <option value="Balochistan">Balochistan</option>
+            <option value="Federal">Federal PWD</option>
+          </select>
+          <button id="btn-lab-pk-boq" class="btn btn-primary btn-compact" type="button">Generate Pakistani BOQ</button>
+        </div>
+        <div id="lab-boq-out" class="lab-out"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Version History Drawer -->
+  <section id="versions-drawer" class="side-drawer hud-panel hidden" aria-label="Version history">
+    <div class="adv-lab-head">
+      <span class="section-label" style="margin:0;">VERSION HISTORY</span>
+      <button id="btn-close-versions" class="btn-header" type="button">Close</button>
+    </div>
+    <div class="lab-row">
+      <button id="btn-save-version" class="btn btn-secondary btn-compact" type="button">Save Version</button>
+      <button id="btn-submit-review" class="btn btn-primary btn-compact" type="button">Submit for PEC Review</button>
+    </div>
+    <div id="version-list" class="lab-out"></div>
+  </section>
+
+  <!-- Async Job Queue Drawer -->
+  <section id="jobs-drawer" class="side-drawer hud-panel hidden" aria-label="Background jobs">
+    <div class="adv-lab-head">
+      <span class="section-label" style="margin:0;">BACKGROUND JOBS</span>
+      <button id="btn-close-jobs" class="btn-header" type="button">Close</button>
+    </div>
+    <div id="jobs-list" class="lab-out"></div>
+  </section>
+
+  <!-- Auth Modal -->
+  <div id="auth-modal" class="vv-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="vv-modal-shell auth-shell hud-panel">
+      <div class="vv-modal-header">
+        <span id="auth-title" class="section-label" style="margin:0;">Sign In</span>
+        <button id="btn-close-auth" class="btn-header" type="button">Close</button>
+      </div>
+      <div class="auth-body">
+        <label class="mini-field"><span class="mono-xs muted">Email</span><input id="auth-email" class="hud-input" type="email" autocomplete="username" /></label>
+        <label class="mini-field"><span class="mono-xs muted">Password</span><input id="auth-password" class="hud-input" type="password" autocomplete="current-password" /></label>
+        <label class="mini-field"><span class="mono-xs muted">Full Name</span><input id="auth-name" class="hud-input" type="text" /></label>
+        <label class="mini-field"><span class="mono-xs muted">Role</span>
+          <select id="auth-role" class="hud-select">
+            <option value="engineer" selected>Engineer</option>
+            <option value="reviewer">Reviewer</option>
+            <option value="municipality">Municipality</option>
+          </select>
+        </label>
+        <label class="mini-field"><span class="mono-xs muted">PEC License No.</span><input id="auth-pec" class="hud-input" type="text" placeholder="PEC-CIVIL-00000" /></label>
+        <div id="auth-msg" class="mono-xs muted"></div>
+        <div class="lab-row">
+          <button id="btn-auth-login" class="btn btn-primary btn-compact" type="button">Sign In</button>
+          <button id="btn-auth-register" class="btn btn-secondary btn-compact" type="button">Register</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PEC Reviewer Sign-Off Modal -->
+  <div id="signoff-modal" class="vv-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="signoff-title">
+    <div class="vv-modal-shell auth-shell hud-panel">
+      <div class="vv-modal-header">
+        <span id="signoff-title" class="section-label" style="margin:0;">PEC Reviewer Sign-Off</span>
+        <button id="btn-close-signoff" class="btn-header" type="button">Close</button>
+      </div>
+      <div class="auth-body">
+        <label class="mini-field"><span class="mono-xs muted">PEC License No.</span><input id="signoff-pec" class="hud-input" type="text" /></label>
+        <label class="mini-field"><span class="mono-xs muted">Comments</span><input id="signoff-comments" class="hud-input" type="text" /></label>
+        <div id="signoff-msg" class="mono-xs"></div>
+        <div class="lab-row">
+          <button id="btn-signoff-approve" class="btn btn-emerald btn-compact" type="button">Approve &amp; Stamp</button>
+          <button id="btn-signoff-changes" class="btn btn-secondary btn-compact" type="button">Request Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/i18n.js"></script>
+  <script src="/static/js/advanced_lab.js"></script>
+  <script src="/static/js/auth_workflow.js"></script>
   <script type="module" src="/static/app.js"></script>
-  <script type="module" src="/static/city_map.js"></script>
 </body>
 </html>

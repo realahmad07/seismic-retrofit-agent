@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections import Counter
 from typing import Any
 
 from google.adk.tools import ToolContext
 from pydantic import ValidationError
 
+from agent.memory import record_engineering_lesson, retrieve_engineering_memory
 from agent.store import run_store
+
+_OPENSEES_LOCK = threading.Lock()
+
+def _run_simulation_locked(*args: Any, **kwargs: Any) -> SimulationResult:
+    with _OPENSEES_LOCK:
+        return run_simulation(*args, **kwargs)
+
 from engine.archetypes import SITE_CLASSES, get_archetype, get_ground_motion
 from engine.ifc_parser import parse_ifc_to_building_spec
 from engine.schemas import (
@@ -357,7 +366,7 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
     city_id = tool_context.state.get("city_id")
     risk_category = str(tool_context.state.get("risk_category", "II"))
     masonry_infill = bool(tool_context.state.get("masonry_infill", False))
-    res = run_simulation(
+    res = _run_simulation_locked(
         building,
         gm,
         braces=None,
@@ -462,6 +471,7 @@ def test_multi_tech_retrofit(
     rationale: str,
     tool_context: ToolContext,
     base_isolation_json: str = "",
+    specialist_tag: str = "ARCHITECT",
 ) -> dict[str, Any]:
     """Evaluate a combined Steel Braces + Viscous Dampers + RC Column Jacketing + Base Isolation retrofit in OpenSeesPy.
 
@@ -628,7 +638,7 @@ def test_multi_tech_retrofit(
     city_id = tool_context.state.get("city_id")
     risk_category = str(tool_context.state.get("risk_category", "II"))
     masonry_infill = bool(tool_context.state.get("masonry_infill", False))
-    res = run_simulation(
+    res = _run_simulation_locked(
         building,
         gm,
         retrofit_plan=plan,
@@ -680,6 +690,7 @@ def test_multi_tech_retrofit(
     compact_summary: dict[str, Any] = {
         "iteration": iteration,
         "label": label,
+        "specialist_tag": specialist_tag,
         "rationale": rationale,
         "converged": res.converged,
         "convergence_recoveries": res.convergence_recoveries,
@@ -784,7 +795,7 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
 
     for label_sc, gm_id, angle in stress_matrix:
         gm = get_ground_motion(gm_id)
-        res = run_simulation(
+        res = _run_simulation_locked(
             building,
             gm,
             retrofit_plan=plan,
@@ -951,4 +962,120 @@ def get_optimization_leaderboard(tool_context: ToolContext) -> dict[str, Any]:
         "best_passing_run_id": best["run_id"] if best else None,
         "best_passing_summary": best_compact,
         "leaderboard": leaderboard,
+    }
+
+
+def retrieve_engineering_memory_tool(tool_context: ToolContext) -> dict[str, Any]:
+    """Retrieve verified cross-session structural engineering lessons (< 1.2 KB) for the active building."""
+    raw_spec = tool_context.state.get("building_spec")
+    if not raw_spec:
+        return {"memory_hits": 0, "backend": run_store.db_backend, "lessons": []}
+    building = BuildingSpec.model_validate(raw_spec)
+    site_class = str(tool_context.state.get("site_class") or "D")
+    city_id = tool_context.state.get("city_id")
+    constraints = _get_active_constraints(tool_context)
+    res = retrieve_engineering_memory(
+        building_spec=building,
+        site_class=site_class,
+        city_id=city_id,
+        forbid_story1_braces=constraints.forbid_story1_braces,
+        top_k=3,
+    )
+    tool_context.state["memory_context"] = res
+    return res
+
+
+def record_engineering_lesson_tool(
+    winning_run_id: str,
+    tool_context: ToolContext,
+) -> dict[str, Any]:
+    """Record a verified physical engineering lesson from a passing winning run into episodic memory."""
+    session_id = _get_session_id(tool_context)
+    raw_spec = tool_context.state.get("building_spec")
+    if not raw_spec:
+        return {"saved": False, "reason": "No active building_spec"}
+    building = BuildingSpec.model_validate(raw_spec)
+    runs = run_store.list_session_runs(session_id)
+    winning_run = next((r for r in runs if r.get("run_id") == winning_run_id), None)
+    if not winning_run:
+        return {"saved": False, "reason": f"Run {winning_run_id} not found"}
+    rejected_runs = [
+        r for r in runs
+        if r.get("run_id") != winning_run_id and int(r.get("iteration", 0)) > 0
+        and not (r.get("summary") or {}).get("passes_code")
+    ]
+    site_class = str(tool_context.state.get("site_class") or "D")
+    city_id = tool_context.state.get("city_id")
+    constraints = tool_context.state.get("constraints") or {}
+    return record_engineering_lesson(
+        session_id=session_id,
+        building_spec=building,
+        winning_run=winning_run,
+        rejected_runs=rejected_runs,
+        site_class=site_class,
+        city_id=city_id,
+        constraints=constraints,
+    )
+
+
+def search_building_code_clauses_tool(
+    query: str,
+    top_k: int = 5,
+    standard_filter: str = "",
+) -> dict[str, Any]:
+    """Retrieve verbatim BCP-2021, ACI 318-19, ASCE 41, AISC 341, FEMA P-58 & ATC-20 clauses via hybrid RAG."""
+    from agent.code_rag import retrieve_code_clauses
+
+    std = standard_filter.strip() or None
+    clauses = retrieve_code_clauses(query=query, top_k=top_k, standard_filter=std)
+    return {"query": query, "count": len(clauses), "clauses": clauses}
+
+
+def ground_run_code_clauses_tool(run_id: str, tool_context: ToolContext) -> dict[str, Any]:
+    """Ground a simulation run's seismic metrics in exact authoritative building code clauses."""
+    from agent.code_rag import ground_audit_findings
+
+    run = run_store.get_run(run_id)
+    if run is None:
+        return {"error": f"Run '{run_id}' not found."}
+    grounded = ground_audit_findings(run)
+    tool_context.state["last_grounded_clauses"] = grounded.get("clause_ids", [])
+    return {"run_id": run_id, **grounded}
+
+
+def run_nsga2_optimizer_tool(
+    pop_size: int = 6,
+    generations: int = 2,
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Run the NSGA-II + GP surrogate multi-objective retrofit optimizer for the active session structure."""
+    from agent.optimizer import optimize_retrofit_design
+
+    if tool_context is None:
+        return {"error": "ToolContext is required."}
+    raw_spec = tool_context.state.get("building_spec")
+    gm_id = tool_context.state.get("ground_motion_id")
+    if not raw_spec or not gm_id:
+        return {"error": "No active structure loaded. Call inspect_structure first."}
+    building = BuildingSpec.model_validate(raw_spec)
+    constraints = _get_active_constraints(tool_context)
+    site_class = str(tool_context.state.get("site_class", "D"))
+    city_id = tool_context.state.get("city_id")
+    res = optimize_retrofit_design(
+        building_spec=building,
+        ground_motion_id=str(gm_id),
+        constraints=constraints,
+        site_class=site_class,
+        city_id=city_id,
+        pop_size=int(pop_size),
+        generations=int(generations),
+    )
+    tool_context.state["last_nsga2_best"] = res.get("best_balanced")
+    return {
+        "evaluations_count": res.get("evaluations_count"),
+        "cache_hits": res.get("cache_hits"),
+        "pareto_count": len(res.get("pareto_solutions") or []),
+        "best_balanced": res.get("best_balanced"),
+        "best_cheapest_passing": res.get("best_cheapest_passing"),
+        "best_lowest_drift": res.get("best_lowest_drift"),
     }
