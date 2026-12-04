@@ -56,4 +56,4 @@ jobs:
         run: |
           python test_engine.py
           python test_ifc.py
-          pytest -q tests/ test_api.py test_step6.py test_step7.py test_step8.py test_step9a.py test_step9b.py test_step9c.py test_step9d.py test_step10a.py test_step10b.py test_step10c.py test_step11a.py test_step11b.py test_step11c.py test_step12.py test_step13a.py test_step13b.py test_step15.py test_step16.py
+          python -m pytest -q tests/ test_api.py test_step6.py test_step7.py test_step8.py test_step9a.py test_step9b.py test_step9c.py test_step9d.py test_step10a.py test_step10b.py test_step10c.py test_step11a.py test_step11b.py test_step11c.py test_step12.py test_step13a.py test_step13b.py test_step15.py test_step16.py
