@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SeismicGuard — Autonomous Structural Engineering</title>
+
+  <!-- Crisp Editorial Fonts: Inter, JetBrains Mono & Noto Sans Arabic -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Noto+Sans+Arabic:wght@500;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans Arabic', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+          },
+          colors: {
+            ink: '#111827',
+            body: '#4B5563',
+            muted: '#6B7280',
+            line: '#E5E7EB',
+            surface: '#F9FAFB',
+            cobalt: '#1D4ED8',
+            emerald: '#047857',
+            crimson: '#DC2626',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Subtle architectural motion for the quiet hero elevation graphic */
+    .soft-sway {
+      transform-origin: 120px 186px;
+      animation: sway 1.6s ease-in-out infinite;
+    }
+    @keyframes sway {
+      0%, 100% { transform: skewX(0deg); }
+      25% { transform: skewX(-7deg); }
+      75% { transform: skewX(7deg); }
+    }
+
+    .ground-shift {
+      animation: gshift 1.6s ease-in-out infinite;
+    }
+    @keyframes gshift {
+      0%, 100% { transform: translateX(0px); }
+      25% { transform: translateX(-10px); }
+      75% { transform: translateX(10px); }
+    }
+
+    .calm-building {
+      animation: calm 1.6s ease-in-out infinite;
+    }
+    @keyframes calm {
+      0%, 100% { transform: translateX(0px); }
+      25% { transform: translateX(-1.2px); }
+      75% { transform: translateX(1.2px); }
+    }
+
+    .signal-dash {
+      stroke-dasharray: 4 5;
+      animation: dash 1.4s linear infinite;
+    }
+    @keyframes dash {
+      to { stroke-dashoffset: -18; }
+    }
+  </style>
+</head>
+<body class="bg-white text-ink antialiased min-h-screen flex flex-col selection:bg-cobalt/15 selection:text-cobalt">
+
+  <!-- ===================================================================== -->
+  <!-- 1. SIMPLE NAVIGATION BAR                                              -->
+  <!-- ===================================================================== -->
+  <header class="w-full border-b border-line bg-white/95 backdrop-blur-sm sticky top-0 z-30">
+    <div class="max-w-5xl mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-4">
+      <!-- Brand Mark -->
+      <a href="#" class="flex items-center gap-2.5">
+        <span class="w-2.5 h-2.5 rounded-[2px] bg-cobalt inline-block"></span>
+        <span class="font-semibold tracking-[0.08em] text-[13.5px] text-ink">SEISMICGUARD</span>
+      </a>
+
+      <!-- Minimal Actions -->
+      <div class="flex items-center gap-2.5">
+        <div class="flex items-center border border-line rounded-md p-0.5 bg-surface text-[11px]">
+          <button id="btn-en" class="px-2.5 py-1 rounded-[4px] bg-white text-ink font-mono font-semibold shadow-sm cursor-pointer transition-colors">EN</button>
+          <button id="btn-ur" class="px-2.5 py-1 rounded-[4px] text-muted hover:text-ink font-semibold cursor-pointer transition-colors">اردو</button>
+        </div>
+
+        <button data-action="workbench" class="px-4 py-2 bg-ink hover:bg-cobalt text-white text-[12.5px] font-medium rounded-md transition-colors cursor-pointer">
+          <span data-i18n="navCta">Launch App →</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ===================================================================== -->
+  <!-- 2. CLEAN HERO SECTION                                                 -->
+  <!-- ===================================================================== -->
+  <main class="flex-1">
+    <section class="max-w-5xl mx-auto px-5 sm:px-8 pt-14 pb-12 sm:pt-20 sm:pb-16">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+
+        <!-- Left: Crisp Editorial Copy -->
+        <div class="lg:col-span-6 space-y-6">
+          <p class="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-cobalt">
+            Google ADK · OpenSeesPy 3D · BCP-2021
+          </p>
+
+          <h1 data-i18n="heroTitle" class="text-[36px] sm:text-[46px] font-semibold tracking-[-0.03em] leading-[1.08] text-ink">
+            AI structural engineering grounded in real earthquake physics.
+          </h1>
+
+          <p data-i18n="heroDesc" class="text-[15.5px] leading-[1.65] text-body max-w-lg">
+            SeismicGuard pairs competing Google ADK agents with 3D nonlinear OpenSeesPy simulation to diagnose vulnerable buildings and generate code-verified retrofit blueprints.
+          </p>
+
+          <!-- Clean Dual CTA -->
+          <div class="flex flex-wrap items-center gap-3 pt-1">
+            <button data-action="workbench" class="px-5 py-2.5 bg-ink hover:bg-cobalt text-white text-[13.5px] font-medium rounded-md transition-colors cursor-pointer">
+              <span data-i18n="primaryCta">Open 3D Workbench →</span>
+            </button>
+            <button data-action="triage" class="px-5 py-2.5 bg-white hover:bg-surface text-ink border border-line text-[13.5px] font-medium rounded-md transition-colors cursor-pointer">
+              <span data-i18n="secondaryCta">District Triage</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Right: Single Quiet Animated Architectural Comparison -->
+        <div class="lg:col-span-6">
+          <div class="rounded-lg border border-line bg-surface p-5 sm:p-6">
+            <svg viewBox="0 0 460 230" class="w-full h-auto block" role="img" aria-label="Before and after seismic retrofit comparison">
+              <defs>
+                <pattern id="soil" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+                  <line x1="0" y1="0" x2="0" y2="8" stroke="#9CA3AF" stroke-width="1" opacity="0.5" />
+                </pattern>
+              </defs>
+
+              <!-- Top Labels -->
+              <text x="120" y="24" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600" fill="#DC2626">AS-BUILT · 4.04% FAIL</text>
+              <text x="340" y="24" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="600" fill="#047857">RETROFITTED · 0.38% PASS</text>
+
+              <!-- Subtle Center Flow Arrow -->
+              <line x1="204" y1="118" x2="252" y2="118" stroke="#1D4ED8" stroke-width="1.5" class="signal-dash" />
+              <path d="M 248 113 L 255 118 L 248 123" fill="none" stroke="#1D4ED8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              <text x="230" y="106" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" font-weight="600" fill="#1D4ED8">ADK</text>
+
+              <!-- LEFT: Unretrofitted Soft-Story Sway -->
+              <line x1="48" y1="186" x2="192" y2="186" stroke="#374151" stroke-width="2" />
+              <rect x="48" y="187" width="144" height="10" fill="url(#soil)" />
+              <g class="soft-sway">
+                <!-- Upper Stories -->
+                <rect x="74" y="64" width="92" height="76" fill="#FFFFFF" stroke="#111827" stroke-width="1.8" />
+                <line x1="74" y1="102" x2="166" y2="102" stroke="#111827" stroke-width="1.2" />
+                <line x1="105" y1="64" x2="105" y2="140" stroke="#111827" stroke-width="1.2" />
+                <line x1="135" y1="64" x2="135" y2="140" stroke="#111827" stroke-width="1.2" />
+                <!-- Slender Ground-Floor Columns -->
+                <line x1="74" y1="140" x2="74" y2="186" stroke="#DC2626" stroke-width="3" />
+                <line x1="105" y1="140" x2="105" y2="186" stroke="#DC2626" stroke-width="3" />
+                <line x1="135" y1="140" x2="135" y2="186" stroke="#DC2626" stroke-width="3" />
+                <line x1="166" y1="140" x2="166" y2="186" stroke="#DC2626" stroke-width="3" />
+                <!-- Yield Hinges -->
+                <circle cx="74" cy="140" r="4" fill="#DC2626" />
+                <circle cx="105" cy="140" r="4" fill="#DC2626" />
+                <circle cx="135" cy="140" r="4" fill="#DC2626" />
+                <circle cx="166" cy="140" r="4" fill="#DC2626" />
+              </g>
+
+              <!-- RIGHT: Stabilized Base-Isolated Frame -->
+              <g class="ground-shift">
+                <line x1="268" y1="186" x2="412" y2="186" stroke="#4B5563" stroke-width="2" />
+                <rect x="268" y="187" width="144" height="10" fill="url(#soil)" />
+              </g>
+              <g class="calm-building">
+                <!-- Base Isolators -->
+                <rect x="288" y="175" width="12" height="11" rx="1.5" fill="#111827" />
+                <rect x="319" y="175" width="12" height="11" rx="1.5" fill="#111827" />
+                <rect x="349" y="175" width="12" height="11" rx="1.5" fill="#111827" />
+                <rect x="380" y="175" width="12" height="11" rx="1.5" fill="#111827" />
+                <!-- Stabilized Superstructure -->
+                <rect x="294" y="64" width="92" height="111" fill="#FFFFFF" stroke="#047857" stroke-width="1.8" />
+                <line x1="294" y1="101" x2="386" y2="101" stroke="#047857" stroke-width="1.2" opacity="0.7" />
+                <line x1="294" y1="138" x2="386" y2="138" stroke="#047857" stroke-width="1.2" opacity="0.7" />
+                <line x1="325" y1="64" x2="325" y2="175" stroke="#047857" stroke-width="1.2" opacity="0.7" />
+                <line x1="355" y1="64" x2="355" y2="175" stroke="#047857" stroke-width="1.2" opacity="0.7" />
+              </g>
+
+              <!-- Bottom Caption Line -->
+              <text x="120" y="218" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" fill="#6B7280">Soft-story collapse risk</text>
+              <text x="340" y="218" text-anchor="middle" font-family="Inter, sans-serif" font-size="11" fill="#047857">-91% drift · Immediate Occupancy</text>
+            </svg>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- 3. THREE CLEAN EDITORIAL PILLARS (ZERO HEAVY BOXES)                   -->
+    <!-- ===================================================================== -->
+    <section class="border-t border-line bg-surface/60">
+      <div class="max-w-5xl mx-auto px-5 sm:px-8 py-12 sm:py-14">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-8 sm:gap-10">
+
+          <!-- Pillar 1: Google ADK & Cloud -->
+          <div class="space-y-2.5">
+            <div class="font-mono text-[11px] font-semibold text-cobalt">01 / GOOGLE ADK AGENTS</div>
+            <h2 data-i18n="p1Title" class="text-[17px] font-semibold text-ink">Parallel Multi-Agent Design</h2>
+            <p data-i18n="p1Desc" class="text-[13.5px] leading-[1.6] text-body">
+              Competing specialist agents explore bracing, jackets, dampers, and base isolation in parallel, verified by a Red-Team critic and Cloud Firestore memory.
+            </p>
+          </div>
+
+          <!-- Pillar 2: OpenSeesPy Physics -->
+          <div class="space-y-2.5">
+            <div class="font-mono text-[11px] font-semibold text-emerald">02 / OPENSEESPY PHYSICS</div>
+            <h2 data-i18n="p2Title" class="text-[17px] font-semibold text-ink">Real 3D Nonlinear Simulation</h2>
+            <p data-i18n="p2Desc" class="text-[13.5px] leading-[1.6] text-body">
+              Every design is tested with nonlinear fiber mechanics, brittle shear and joint checks, soil springs, and a 49-clause BCP-2021 Code RAG guardrail.
+            </p>
+          </div>
+
+          <!-- Pillar 3: Deliverables & Impact -->
+          <div class="space-y-2.5">
+            <div class="font-mono text-[11px] font-semibold text-ink">03 / FIELD DELIVERABLES</div>
+            <h2 data-i18n="p3Title" class="text-[17px] font-semibold text-ink">Ready for Engineers &amp; Cities</h2>
+            <p data-i18n="p3Desc" class="text-[13.5px] leading-[1.6] text-body">
+              Export validated IFC4 BIM, AutoCAD .DXF drawings, provincial PKR BOQs, PEC-signed PDF dossiers, and a 9-tool MCP server in English or Urdu.
+            </p>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- 4. QUIET SINGLE-LINE FOOTER                                           -->
+  <!-- ===================================================================== -->
+  <footer class="border-t border-line bg-white">
+    <div class="max-w-5xl mx-auto px-5 sm:px-8 py-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-[12px] text-muted">
+      <span>SeismicGuard · Built with Google ADK, Gemini, Cloud Run &amp; Firestore</span>
+      <span>Preliminary structural design aid — requires licensed PEC / PE review.</span>
+    </div>
+  </footer>
+
+  <!-- Minimal Bilingual & Modal Script -->
+  <script>
+    (function () {
+      'use strict';
+
+      const COPY = {
+        en: {
+          dir: 'ltr',
+          navCta: 'Launch App →',
+          heroTitle: 'AI structural engineering grounded in real earthquake physics.',
+          heroDesc: 'SeismicGuard pairs competing Google ADK agents with 3D nonlinear OpenSeesPy simulation to diagnose vulnerable buildings and generate code-verified retrofit blueprints.',
+          primaryCta: 'Open 3D Workbench →',
+          secondaryCta: 'District Triage',
+          p1Title: 'Parallel Multi-Agent Design',
+          p1Desc: 'Competing specialist agents explore bracing, jackets, dampers, and base isolation in parallel, verified by a Red-Team critic and Cloud Firestore memory.',
+          p2Title: 'Real 3D Nonlinear Simulation',
+          p2Desc: 'Every design is tested with nonlinear fiber mechanics, brittle shear and joint checks, soil springs, and a 49-clause BCP-2021 Code RAG guardrail.',
+          p3Title: 'Ready for Engineers & Cities',
+          p3Desc: 'Export validated IFC4 BIM, AutoCAD .DXF drawings, provincial PKR BOQs, PEC-signed PDF dossiers, and a 9-tool MCP server in English or Urdu.'
+        },
+        ur: {
+          dir: 'rtl',
+          navCta: 'ایپ کھولیں ←',
+          heroTitle: 'حقیقی زلزلہ فزکس پر مبنی خودکار اسٹرکچرل انجینئرنگ۔',
+          heroDesc: 'SeismicGuard گوگل ADK ایجنٹس اور 3D نان-لینیئر OpenSeesPy سمولیشن کو یکجا کر کے غیر محفوظ عمارات کی تشخیص اور مصدقہ ریٹروفٹ نقشے تیار کرتا ہے۔',
+          primaryCta: '3D ورک بینچ کھولیں ←',
+          secondaryCta: 'ضلعی بجٹ ترجیح',
+          p1Title: 'پیرالل ملٹی ایجنٹ ڈیزائن',
+          p1Desc: 'ماہر AI ایجنٹس بیک وقت اسٹیل بریسنگ، جیکٹس، ڈیمپرز اور بیس آئسولیشن کا موازنہ کرتے ہیں، جنہیں ریڈ ٹیم اور کلاؤڈ فائر اسٹور میموری سے جانچا جاتا ہے۔',
+          p2Title: 'حقیقی 3D نان-لینیئر سمولیشن',
+          p2Desc: 'ہر ڈیزائن کو فائبر مکینکس، کالم شیئر، مٹی کے اسپرنگز اور 49 شقوں پر مشتمل BCP-2021 کوڈ RAG کے ذریعے تصدیق کیا جاتا ہے۔',
+          p3Title: 'انجینئرز اور شہروں کے لیے تیار',
+          p3Desc: 'مصدقہ IFC4 BIM، AutoCAD .DXF ڈرائنگز، صوبائی PKR BOQ، PEC پی ڈی ایف رپورٹس اور 9 ٹولز پر مشتمل MCP سرور انگریزی یا اردو میں حاصل کریں۔'
+        }
+      };
+
+      function setLang(lang) {
+        const d = COPY[lang] || COPY.en;
+        document.documentElement.lang = lang;
+        document.documentElement.dir = d.dir;
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const k = el.getAttribute('data-i18n');
+          if (d[k]) el.textContent = d[k];
+        });
+
+        const activeCls = 'px-2.5 py-1 rounded-[4px] bg-white text-ink font-semibold shadow-sm cursor-pointer transition-colors';
+        const idleCls = 'px-2.5 py-1 rounded-[4px] text-muted hover:text-ink font-semibold cursor-pointer transition-colors';
+        document.getElementById('btn-en').className = (lang === 'en' ? activeCls : idleCls) + ' font-mono';
+        document.getElementById('btn-ur').className = lang === 'ur' ? activeCls : idleCls;
+      }
+
+      document.getElementById('btn-en').addEventListener('click', () => setLang('en'));
+      document.getElementById('btn-ur').addEventListener('click', () => setLang('ur'));
+
+      document.querySelectorAll('[data-action]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const action = btn.getAttribute('data-action');
+          const lang = document.documentElement.lang || "en";
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: 'SEISMICGUARD_LAUNCH', action, lang }, '*');
+          } else {
+            window.location.href = action === 'triage' ? '/?app=1&view=triage' : '/?app=1';
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

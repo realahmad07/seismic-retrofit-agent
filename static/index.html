@@ -19,6 +19,12 @@
   </script>
 </head>
 <body>
+  <iframe
+    id="sg-landing-frame"
+    src="/static/landing.html"
+    title="SeismicGuard Overview"
+    style="position:fixed;inset:0;width:100%;height:100%;border:0;z-index:9999;background:#FFFFFF;transition:opacity 0.22s ease;"
+  ></iframe>
   <!-- Full-bleed Three.js Daylight CAD Viewport -->
   <div id="viewport-wrap">
     <canvas id="viewport"></canvas>
@@ -130,7 +136,7 @@
   <header class="top-header hud-panel">
     <div class="header-left">
       <span class="brand-mark"></span>
-      <span class="brand-title">SEISMICGUARD</span>
+      <span class="brand-title" id="logo-back-to-landing" style="cursor: pointer;" title="Back to Overview">SEISMICGUARD</span>
       <span class="brand-sub">OpenSeesPy · OpenBIM · Google ADK</span>
       <div class="segmented segmented-inline header-seg" role="tablist" aria-label="Workspace Mode">
         <button id="btn-ws-building" class="seg-btn active" type="button">Building Audit</button>

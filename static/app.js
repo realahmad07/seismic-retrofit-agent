@@ -45,6 +45,54 @@ const state = {
 // Shared handle for the modular browser scripts under /static/js/ (advanced_lab, auth_workflow).
 window.SGApp = { state };
 
+
+function handleLandingPage() {
+  const landingFrame = document.getElementById("sg-landing-frame");
+  if (!landingFrame) return;
+
+  const params = new URLSearchParams(window.location.search);
+  const enteredApp = sessionStorage.getItem("sg_entered_app");
+
+  if (params.get("app") === "1" || enteredApp === "1") {
+    landingFrame.style.display = "none";
+    if (params.get("view") === "triage") {
+      document.getElementById("btn-ws-district").click();
+    }
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.data && event.data.type === "SEISMICGUARD_LAUNCH") {
+      sessionStorage.setItem("sg_entered_app", "1");
+      landingFrame.style.opacity = "0";
+      setTimeout(() => {
+        landingFrame.style.display = "none";
+        window.dispatchEvent(new Event("resize"));
+      }, 220);
+
+      if (event.data.action === "triage") {
+        document.getElementById("btn-ws-district").click();
+      }
+      if (event.data.lang === "ur" && window.SG_I18N && window.SG_I18N.toggleUrdu) {
+        if (!document.body.classList.contains("rtl-mode")) {
+          document.getElementById("tgl-urdu").checked = true;
+          window.SG_I18N.toggleUrdu(true);
+        }
+      }
+    }
+  });
+
+  const logoBack = document.getElementById("logo-back-to-landing");
+  if (logoBack) {
+    logoBack.addEventListener("click", () => {
+      sessionStorage.removeItem("sg_entered_app");
+      landingFrame.style.display = "block";
+      // force reflow
+      void landingFrame.offsetWidth;
+      landingFrame.style.opacity = "1";
+    });
+  }
+}
+
 const el = {
   canvas: document.getElementById("viewport"),
   splitOverlay: document.getElementById("split-overlay"),
@@ -4784,6 +4832,7 @@ el.selectRiskCategory?.addEventListener("change", () => updateBcpHazardReadout(f
 el.selectSiteClass?.addEventListener("change", () => updateBcpHazardReadout(false));
 
 async function init() {
+  handleLandingPage();
   setBayEditorActive(false);
   updateSliderFill(el.scrubber);
   updateSliderFill(el.scaleSlider);
