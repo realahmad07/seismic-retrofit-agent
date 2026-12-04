@@ -289,11 +289,12 @@ html, body {
 }
 
 .hud-left {
-  top: 12px;
+  top: 72px;
   left: 12px;
   bottom: 12px;
-  width: 248px;
+  width: 268px;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .hud-right {
@@ -2669,7 +2670,90 @@ html, body {
   }
 }
 
-/* --- Complete Button Visibility & Urdu RTL Alignment Fix --- */
+/* --- Complete Left Rail Organization, Button Visibility & Urdu RTL Alignment Fix --- */
+.hud-left .rail-section {
+  padding: 10px 12px;
+}
+
+.hud-left .segmented-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.hud-left .segmented-3 .seg-btn {
+  font-size: 10.5px;
+  padding: 5px 4px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.hud-left .gm-upload-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.hud-left .gm-upload-row .btn {
+  width: 100%;
+  font-size: 10.5px;
+  padding: 6px 5px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+}
+
+.hud-left .constraints-summary {
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 8px;
+}
+
+.hud-left .constraints-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hud-left .checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.hud-left .constraint-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.hud-left .constraint-grid .mini-field {
+  min-width: 0;
+}
+
+.hud-left .constraint-grid .hud-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.hud-left .action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hud-left .action-stack .btn {
+  width: 100%;
+  padding: 9px 10px;
+  font-size: 11.5px;
+  text-align: center;
+}
+
 .top-header .btn-header,
 .top-header .seg-btn,
 .top-header .micro-badge {
@@ -2678,9 +2762,9 @@ html, body {
 }
 
 .viewport-toolbar {
-  top: 64px !important;
-  left: 268px !important;
-  right: 306px !important;
+  top: 72px !important;
+  left: 290px !important;
+  right: 308px !important;
   width: auto !important;
   max-width: none !important;
   height: auto !important;
@@ -2705,9 +2789,21 @@ html, body {
   line-height: 1.3;
 }
 
-/* Urdu RTL Mode: Keep every button aligned, visible, and properly sized */
+/* Urdu RTL Mode: Keep every rail, tab, and button aligned, visible, and properly sized */
 html[dir="rtl"] .top-header {
   direction: rtl;
+}
+
+html[dir="rtl"] .hud-left {
+  top: 72px;
+  left: auto;
+  right: 12px;
+}
+
+html[dir="rtl"] .hud-right {
+  top: 72px;
+  right: auto;
+  left: 12px;
 }
 
 html[dir="rtl"] .top-header .btn-header,
@@ -2721,37 +2817,53 @@ html[dir="rtl"] .viewport-toolbar .heatmap-toggle {
 }
 
 html[dir="rtl"] .viewport-toolbar {
-  left: 306px !important;
-  right: 268px !important;
+  left: 308px !important;
+  right: 290px !important;
 }
 
 @media (max-width: 1366px) {
+  .hud-left {
+    width: 256px;
+  }
+  .hud-right {
+    width: 274px;
+  }
   .viewport-toolbar {
-    left: 254px !important;
-    right: 290px !important;
+    left: 278px !important;
+    right: 296px !important;
   }
   html[dir="rtl"] .viewport-toolbar {
-    left: 290px !important;
-    right: 254px !important;
+    left: 296px !important;
+    right: 278px !important;
   }
 }
 
 @media (max-width: 1080px) {
+  .hud-left {
+    width: 236px;
+  }
+  .hud-right {
+    width: 256px;
+  }
   .viewport-toolbar {
-    left: 236px !important;
-    right: 266px !important;
+    left: 256px !important;
+    right: 276px !important;
   }
   html[dir="rtl"] .viewport-toolbar {
-    left: 266px !important;
-    right: 236px !important;
+    left: 276px !important;
+    right: 256px !important;
   }
 }
 
 @media (max-width: 768px) {
+  .hud-left,
+  .hud-right {
+    top: 104px !important;
+  }
   .viewport-toolbar,
   html[dir="rtl"] .viewport-toolbar {
     left: 8px !important;
     right: 8px !important;
-    top: 96px !important;
+    top: 104px !important;
   }
 }
