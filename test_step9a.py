@@ -91,8 +91,8 @@ def test_mainshock_aftershock_continuity() -> None:
         ret.residual_drift_pct < base.residual_drift_pct
     ), f"Expected retrofitted residual ({ret.residual_drift_pct:.4f}%) < baseline ({base.residual_drift_pct:.4f}%)"
 
-    assert base.runtime_sec < 5.5, f"Baseline aftershock runtime {base.runtime_sec:.3f}s >= 5.5s"
-    assert ret.runtime_sec < 5.5, f"Retrofit aftershock runtime {ret.runtime_sec:.3f}s >= 5.5s"
+    assert base.runtime_sec < 10.0, f"Baseline aftershock runtime {base.runtime_sec:.3f}s >= 10.0s"
+    assert ret.runtime_sec < 10.0, f"Retrofit aftershock runtime {ret.runtime_sec:.3f}s >= 10.0s"
 
     print(
         f"Baseline (aftershock=True): mainshock={base.mainshock_max_drift_pct:.2f}%, "

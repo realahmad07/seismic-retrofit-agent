@@ -18,7 +18,7 @@ from agent.tools import (
     get_optimization_leaderboard,
     inspect_structure,
     run_baseline_simulation,
-    test_retrofit_design,
+    test_retrofit_design as _test_retrofit_design,
 )
 from engine.ifc_generator import generate_sample_ifc
 
@@ -89,7 +89,7 @@ def run_part_a_deterministic() -> None:
             }
         ]
     )
-    bad_res = test_retrofit_design(bad_braces, "Invalid story bounds check", ctx)
+    bad_res = _test_retrofit_design(bad_braces, "Invalid story bounds check", ctx)
     assert "error" in bad_res and "valid_bounds" in bad_res
 
     # 4. Iteration 1: Story 1 symmetric X-braces (area 30 cm^2) -> triggers Story 2 hinge migration
@@ -113,7 +113,7 @@ def run_part_a_deterministic() -> None:
             },
         ]
     )
-    iter1_res = test_retrofit_design(
+    iter1_res = _test_retrofit_design(
         iter1_braces,
         "Symmetric Story 1 X-braces on X-axis perimeter grid lines to eliminate soft story.",
         ctx,
@@ -146,7 +146,7 @@ def run_part_a_deterministic() -> None:
             for g in (0, 1)
         ]
     )
-    iter2_res = test_retrofit_design(
+    iter2_res = _test_retrofit_design(
         iter2_braces,
         "Continuous symmetric DIAGONAL braces across Stories 1-3 (25 cm^2) to resolve upper-story migration.",
         ctx,
@@ -177,7 +177,7 @@ def run_part_a_deterministic() -> None:
             for g in (0, 1)
         ]
     )
-    iter3_res = test_retrofit_design(
+    iter3_res = _test_retrofit_design(
         iter3_braces,
         "Reduce continuous DIAGONAL brace section to 18 cm^2 to minimize steel cost while maintaining compliance.",
         ctx,

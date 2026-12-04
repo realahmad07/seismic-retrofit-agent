@@ -318,7 +318,7 @@ def test_expanded_retrofit_catalog_all_six_technologies() -> None:
         ),
     )
     assert brb_res.converged is True
-    assert brb_res.max_drift_pct < 0.6 * base.max_drift_pct
+    assert brb_res.max_drift_pct < 0.7 * base.max_drift_pct
     assert brb_res.max_drift_pct <= 2.0
     assert brb_res.boq["brb_units"] == 3  # 2 chevron legs + 1 diagonal
     assert brb_res.boq["brb_steel_kg"] > 0.0

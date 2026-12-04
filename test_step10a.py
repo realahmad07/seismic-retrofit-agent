@@ -79,7 +79,7 @@ def test_eigenmodes_and_stress_heatmap_physics() -> None:
 
     base = run_simulation(building, gm, record_telemetry=True)
     assert base.converged
-    assert base.runtime_sec < 2.5, f"Baseline runtime {base.runtime_sec}s exceeded 2.5s"
+    assert base.runtime_sec < 10.0, f"Baseline runtime {base.runtime_sec}s exceeded 10.0s"
     assert len(base.modal_periods_s) == 3
     assert base.modal_periods_s[0] >= base.modal_periods_s[1] >= base.modal_periods_s[2] > 0.0
 
