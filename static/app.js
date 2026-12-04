@@ -2813,6 +2813,24 @@ async function runQuickCompare(overrideSource = null) {
     state.activeSessionId = data.session_id;
     state.sessionRuns = data.runs;
     state.pareto = data.pareto || null;
+    if (data.runs_data) {
+      Object.entries(data.runs_data).forEach(([rid, fullRun]) => {
+        if (fullRun) {
+          state.runCache.set(rid, fullRun);
+          if (fullRun.iteration === 0 || rid === data.baseline_run_id) {
+            state.baselineRun = fullRun;
+            buildSlotFromRun(
+              baselineSlot,
+              fullRun.telemetry?.nodes || [],
+              fullRun.telemetry?.members || [],
+              fullRun.building_spec,
+              fullRun,
+              false
+            );
+          }
+        }
+      });
+    }
     for (const r of data.runs) {
       const role = r.iteration === 0 ? "diagnostician_agent" : "architect_agent";
       appendTrace(
@@ -2835,7 +2853,7 @@ async function runQuickCompare(overrideSource = null) {
         "pareto_optimizer_agent"
       );
     }
-    await selectRun(data.best_passing_run_id || data.retrofit_run_id || data.baseline_run_id, false);
+    await selectRun(data.best_passing_run_id || data.retrofit_run_id || data.baseline_run_id, true);
     await refreshSessions();
   } catch (err) {
     appendTrace("error", String(err));
@@ -5018,10 +5036,12 @@ async function init() {
     el.selectGm.dispatchEvent(new Event("change"));
   }
 
-  // Auto-load latest session on startup if available
+  // Auto-load latest session on startup, or auto-bootstrap Quick Compare on fresh serverless deploy
   const sessions = await refreshSessions();
   if (sessions && sessions.length > 0) {
     await loadSessionDetail(sessions[0].session_id);
+  } else {
+    await runQuickCompare();
   }
 
   startTier2RenderLoop();

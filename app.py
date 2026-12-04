@@ -1200,6 +1200,8 @@ def _execute_quick_compare(
 
     pareto = compute_pareto_frontier(session_id)
     best = _select_best_retrofit_run(session_id)
+    full_runs = run_store.list_session_runs(session_id)
+    runs_data = {r["run_id"]: r for r in full_runs if r.get("run_id")}
 
     return {
         "session_id": session_id,
@@ -1219,6 +1221,7 @@ def _execute_quick_compare(
         "winning_run_id": (best["run_id"] if best else c1_run_id),
         "response_spectrum": base_summary.get("response_spectrum", {}),
         "runs": runs_out,
+        "runs_data": runs_data,
         "pareto": pareto,
         "red_team_report": red_team_report,
     }
