@@ -2582,6 +2582,10 @@ function clearStaleFetchErrors() {
 async function loadSessionDetail(sessionId) {
   clearStaleFetchErrors();
   const detailResp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`);
+  if (detailResp.status === 404) {
+    await runQuickCompare();
+    return;
+  }
   if (!detailResp.ok) return;
   const detail = await detailResp.json();
   state.activeSessionId = detail.session_id;
@@ -2905,13 +2909,9 @@ function launchAutonomousAgent() {
     setButtonsBusy(false);
   };
 
-  es.onmessage = async (msg) => {
-    let ev;
-    try {
-      ev = JSON.parse(msg.data);
-    } catch {
-      return;
-    }
+  let fallbackStarted = false;
+
+  const handleAgentEvent = async (ev) => {
     if (!ev || typeof ev !== "object") return;
     if (ev.session_id) state.activeSessionId = ev.session_id;
     const agent = ev.agent || null;
@@ -3026,10 +3026,69 @@ function launchAutonomousAgent() {
     }
   };
 
-  es.onerror = () => {
-    if (streamCompleted) return;
-    appendTrace("error", "Autonomous agent stream interrupted. Please retry or use Quick Compare.");
-    finishStream();
+  es.onmessage = async (msg) => {
+    let ev;
+    try {
+      ev = JSON.parse(msg.data);
+    } catch {
+      return;
+    }
+    await handleAgentEvent(ev);
+  };
+
+  es.onerror = async () => {
+    if (streamCompleted || fallbackStarted) return;
+    fallbackStarted = true;
+    try {
+      es.close();
+    } catch {
+      // ignore close errors
+    }
+    if (state.eventSource === es) state.eventSource = null;
+    appendTrace("tool-call", "SSE closed — continuing via serverless JSON (/api/agent/run)...", "system");
+    try {
+      const resp = await fetch("/api/agent/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_type: state.sourceType,
+          source_id_or_path: sourceIdOrPath,
+          ground_motion_id: el.selectGm.value,
+          site_class: siteClass,
+          risk_category: riskCategory,
+          masonry_infill: masonryInfill,
+          aftershock: aftershock,
+          city_id: cityId || null,
+          forbid_story1_braces: constraints.forbid_story1_braces,
+          target_drift_pct: constraints.target_drift_pct,
+          max_budget_usd: constraints.max_budget_usd || null,
+          max_base_shear_ratio: constraints.max_base_shear_ratio || null,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.detail || `HTTP ${resp.status}`);
+      }
+      if (data.runs_data) {
+        Object.entries(data.runs_data).forEach(([rid, fullRun]) => {
+          state.runCache.set(rid, fullRun);
+          if (fullRun && fullRun.iteration === 0) state.baselineRun = fullRun;
+        });
+      }
+      for (const ev of data.events || []) {
+        await handleAgentEvent(ev);
+      }
+      if (!streamCompleted) {
+        if (data.session_id) state.activeSessionId = data.session_id;
+        if (data.runs_summary?.length) state.sessionRuns = data.runs_summary;
+        if (data.pareto) state.pareto = data.pareto;
+        if (data.best_run_id) await selectRun(data.best_run_id, true);
+        finishStream();
+      }
+    } catch (err) {
+      appendTrace("error", `Autonomous agent failed: ${err?.message || String(err)}`);
+      finishStream();
+    }
   };
 }
 
@@ -4260,8 +4319,7 @@ async function submitCopilotPrompt(message) {
   const prompt = (message || "").trim();
   if (!prompt) return;
   if (!state.activeSessionId) {
-    appendTrace("error", "Run Quick Compare or Autonomous Agent first to start a session before asking Copilot.");
-    return;
+    state.activeSessionId = `quick_${Date.now().toString(16).slice(-8)}`;
   }
 
   appendTrace("role-diagnostician", prompt, "engineer");
@@ -4278,6 +4336,10 @@ async function submitCopilotPrompt(message) {
       body: JSON.stringify({
         message: window.SGI18n ? window.SGI18n.copilotMessage(prompt) : prompt,
         active_run_id: state.activeRun?.run_id || null,
+        source_type: state.sourceType || "archetype",
+        source_id_or_path: state.sourceType === "archetype" ? (el.selectArchetype?.value || "lahore_soft_story_3f") : state.uploadedIfcPath,
+        ground_motion_id: el.selectGm?.value || "muzaffarabad_2005_z4",
+        site_class: el.selectSiteClass ? el.selectSiteClass.value : "D",
         ...(window.SGI18n ? window.SGI18n.copilotPayload(prompt) : { language: "en" }),
       }),
     });

@@ -174,6 +174,26 @@ class CopilotRequest(BaseModel):
     active_run_id: str | None = None
     language: str = "en"
     response_instruction: str | None = None
+    source_type: str = "archetype"
+    source_id_or_path: str | None = None
+    ground_motion_id: str | None = None
+    site_class: str = "D"
+
+
+class AgentRunRequest(BaseModel):
+    source_type: Literal["archetype", "ifc"] = "archetype"
+    source_id_or_path: str = "lahore_soft_story_3f"
+    ground_motion_id: str = "muzaffarabad_2005_z4"
+    session_id: str | None = None
+    forbid_story1_braces: bool = False
+    target_drift_pct: float = Field(default=2.0, gt=0.0)
+    max_budget_usd: float | None = Field(default=None, gt=0.0)
+    max_base_shear_ratio: float | None = Field(default=None, gt=0.0)
+    site_class: SiteClass = "D"
+    aftershock: bool = False
+    city_id: str | None = None
+    risk_category: str = "II"
+    masonry_infill: bool = False
 
 
 
@@ -802,7 +822,7 @@ async def api_agent_stream(
     )
 
     async def event_generator() -> AsyncGenerator[str, None]:
-
+        yield ": connected\n\n"
         stream = run_retrofit_session_stream(
             source_type=source_type,
             source_id_or_path=source_id_or_path,
@@ -822,7 +842,7 @@ async def api_agent_stream(
                 while not task.done():
                     try:
                         event = await asyncio.wait_for(
-                            asyncio.shield(task), timeout=10.0
+                            asyncio.shield(task), timeout=3.0
                         )
                         yield f"data: {json.dumps(event)}\n\n"
                         break
@@ -845,6 +865,59 @@ async def api_agent_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/api/agent/run")
+async def api_agent_run(req: AgentRunRequest) -> dict[str, Any]:
+    """Serverless-safe non-streaming Autonomous Retrofit Agent endpoint (JSON fallback for SSE)."""
+    constraints = RetrofitConstraints(
+        forbid_story1_braces=req.forbid_story1_braces,
+        target_drift_pct=req.target_drift_pct,
+        max_budget_usd=req.max_budget_usd,
+        max_base_shear_ratio=req.max_base_shear_ratio,
+    )
+    events: list[dict[str, Any]] = []
+    final_session_id = req.session_id
+    async for ev in run_retrofit_session_stream(
+        source_type=req.source_type,
+        source_id_or_path=req.source_id_or_path,
+        ground_motion_id=req.ground_motion_id,
+        session_id=req.session_id,
+        constraints=constraints,
+        site_class=req.site_class,
+        aftershock=req.aftershock,
+        city_id=req.city_id,
+        risk_category=req.risk_category,
+        masonry_infill=req.masonry_infill,
+    ):
+        events.append(ev)
+        if ev.get("session_id"):
+            final_session_id = str(ev["session_id"])
+
+    runs = run_store.list_session_runs(final_session_id) if final_session_id else []
+    pareto = compute_pareto_frontier(final_session_id) if final_session_id and runs else None
+    best = _select_best_retrofit_run(final_session_id) if final_session_id and runs else None
+    runs_data: dict[str, Any] = {}
+    if runs:
+        runs_data[runs[0]["run_id"]] = runs[0]
+        if best:
+            runs_data[best["run_id"]] = best
+    return {
+        "session_id": final_session_id,
+        "events": events,
+        "best_run_id": best["run_id"] if best else (runs[-1]["run_id"] if runs else None),
+        "pareto": pareto,
+        "runs_summary": [
+            {
+                "run_id": r["run_id"],
+                "iteration": r.get("iteration", idx),
+                "label": r.get("label", f"Iter {idx}"),
+                "summary": r.get("summary", {}),
+            }
+            for idx, r in enumerate(runs)
+        ],
+        "runs_data": runs_data,
+    }
 
 
 def _execute_quick_compare(
@@ -1742,15 +1815,61 @@ async def api_session_simulate_custom(
     }
 
 
+def _auto_hydrate_session_if_missing(
+    session_id: str,
+    *,
+    source_type: str = "archetype",
+    source_id_or_path: str | None = None,
+    ground_motion_id: str | None = None,
+    site_class: str = "D",
+) -> bool:
+    """Reconstruct an expired serverless session on-the-fly so Copilot never fails with 404."""
+    if run_store.list_session_runs(session_id):
+        return True
+    if not (source_id_or_path or session_id.startswith(("quick_", "sess_", "adk_"))):
+        return False
+    arch_id = source_id_or_path or "lahore_soft_story_3f"
+    gm_id = ground_motion_id or "muzaffarabad_2005_z4"
+    src_ifc = source_id_or_path if source_type == "ifc" and source_id_or_path else None
+    try:
+        building = _load_building(
+            "ifc" if src_ifc else "archetype",
+            arch_id,
+        )
+    except Exception:
+        building = _load_building("archetype", "lahore_soft_story_3f")
+        src_ifc = None
+    try:
+        gm = get_ground_motion(gm_id)
+    except Exception:
+        gm = get_ground_motion("muzaffarabad_2005_z4")
+    _execute_quick_compare(
+        building=building,
+        gm=gm,
+        session_id=session_id,
+        source_ifc_path=src_ifc,
+        site_class=site_class if site_class in {"A", "B", "C", "D", "E"} else "D",
+    )
+    return bool(run_store.list_session_runs(session_id))
+
+
 @app.post("/api/sessions/{session_id}/copilot")
 async def api_session_copilot(
     session_id: str, req: CopilotRequest
 ) -> dict[str, Any]:
     """Run a conversational Structural Copilot turn (English or Urdu) for an existing session."""
     if not run_store.list_session_runs(session_id):
-        raise HTTPException(
-            status_code=404, detail=f"Session '{session_id}' not found."
+        hydrated = _auto_hydrate_session_if_missing(
+            session_id,
+            source_type=req.source_type,
+            source_id_or_path=req.source_id_or_path,
+            ground_motion_id=req.ground_motion_id,
+            site_class=req.site_class,
         )
+        if not hydrated:
+            raise HTTPException(
+                status_code=404, detail=f"Session '{session_id}' not found."
+            )
     from agent.copilot import run_copilot_turn
 
     lang = (req.language or "en").strip().lower()
