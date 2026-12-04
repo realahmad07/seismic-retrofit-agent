@@ -2,32 +2,181 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
+import shutil
 import sqlite3
+import stat
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, TypeVar
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DB_PATH = "data/seismicguard.db"
+MAX_SEED_COPY_BYTES = 50 * 1024 * 1024  # 50 MB cap to keep /tmp & serverless cold starts safe
+
+_T = TypeVar("_T")
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def is_serverless_env() -> bool:
+    """Return True when running in a read-only serverless environment such as Vercel or AWS Lambda."""
+    return bool(
+        os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV")
+        or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+    )
+
+
+def get_fallback_root() -> Path:
+    """Return the writable temporary root directory for SeismicGuard runtime artifacts."""
+    root = Path(tempfile.gettempdir()) / "seismicguard"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _is_dir_writable(directory: Path) -> bool:
+    """Actively probe directory writability by creating and removing a tiny temp file."""
+    probe_path: Path | None = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe_path = directory / f".sg_write_probe_{os.getpid()}_{uuid4().hex[:8]}"
+        probe_path.write_bytes(b"ok")
+        probe_path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        if probe_path is not None:
+            try:
+                probe_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
+def _is_file_writable(path: Path) -> bool:
+    """Actively probe whether an existing file (and any SQLite sidecars) can be opened for writing."""
+    if not path.exists():
+        return True
+    try:
+        with open(path, "r+b"):
+            pass
+    except OSError:
+        return False
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.exists():
+            try:
+                with open(sidecar, "r+b"):
+                    pass
+            except OSError:
+                return False
+    return True
+
+
+def _ensure_file_writable(path: Path) -> None:
+    """Ensure copied DB files do not retain read-only flags (important on Windows & read-only mounts)."""
+    try:
+        if path.exists():
+            mode = path.stat().st_mode
+            os.chmod(path, mode | stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def resolve_writable_dir(preferred: str | os.PathLike[str], fallback_subdir: str) -> Path:
+    """Return `preferred` when writable (and not serverless), otherwise `<tempdir>/seismicguard/<fallback_subdir>`."""
+    if not is_serverless_env():
+        pref_path = Path(preferred)
+        if _is_dir_writable(pref_path):
+            return pref_path
+    fallback = get_fallback_root() / fallback_subdir
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def _is_readonly_sqlite_error(exc: BaseException) -> bool:
+    """Return True if `exc` indicates a read-only or unwritable SQLite database/filesystem."""
+    if isinstance(exc, (PermissionError, OSError)):
+        return True
+    if isinstance(exc, sqlite3.OperationalError):
+        msg = str(exc).lower()
+        return any(
+            token in msg
+            for token in (
+                "readonly",
+                "read-only",
+                "attempt to write",
+                "unable to open database",
+                "cantopen",
+                "disk i/o error",
+                "permission denied",
+            )
+        )
+    return False
+
+
+def _probe_sqlite_writable(conn: sqlite3.Connection) -> None:
+    """Execute a lightweight write transaction against SQLite to prove page-1 and journal writability."""
+    cur = conn.cursor()
+    row = cur.execute("PRAGMA user_version").fetchone()
+    uv = int(row[0]) if row is not None else 0
+    cur.execute(f"PRAGMA user_version = {uv}")
+    conn.commit()
+
+
+def _copy_seed_db_if_applicable(src: Path, dst: Path) -> bool:
+    """Copy a small/moderate existing seed DB into writable `dst` if `dst` does not already exist."""
+    if dst.exists() and dst.stat().st_size > 0:
+        _ensure_file_writable(dst)
+        return False
+    try:
+        if not src.is_file():
+            return False
+        size = src.stat().st_size
+        if size <= 0 or size > MAX_SEED_COPY_BYTES:
+            return False
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+        _ensure_file_writable(dst)
+        src_wal = Path(f"{src}-wal")
+        if src_wal.is_file() and src_wal.stat().st_size <= MAX_SEED_COPY_BYTES:
+            dst_wal = Path(f"{dst}-wal")
+            shutil.copyfile(src_wal, dst_wal)
+            _ensure_file_writable(dst_wal)
+        return True
+    except OSError as exc:
+        logger.warning("Could not copy seed SQLite DB from %s to %s: %s", src, dst, exc)
+        return False
+
+
 class RunStore:
     """Thread-safe repository of simulation runs with in-memory cache, SQLite persistence, and optional Firestore."""
 
-    def __init__(self, db_path: str = "data/seismicguard.db") -> None:
+    def __init__(self, db_path: str | os.PathLike[str] | None = None) -> None:
         self._lock = threading.RLock()
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if db_path is None:
+            env_db = os.environ.get("SEISMICGUARD_DB_PATH", "").strip()
+            raw_path = env_db or DEFAULT_DB_PATH
+            self._is_default_path = not bool(env_db)
+        else:
+            raw_path = str(db_path)
+            self._is_default_path = raw_path.replace("\\", "/") == DEFAULT_DB_PATH
+
+        self._requested_db_path = Path(raw_path)
+        self.db_path = self._requested_db_path
+        self.fallback_used = False
         self.runs: dict[str, dict[str, Any]] = {}
 
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=30.0)
-        self._conn.row_factory = sqlite3.Row
-        self._init_schema()
+        self._conn = self._open_initial_connection(raw_path)
         # Lazy-load runs on demand via get_run() / list_session_runs() instead of
         # reading hundreds of MB of telemetry JSON into RAM on every import/startup.
 
@@ -43,9 +192,200 @@ class RunStore:
                 self._firestore_client = None
                 self.db_backend = "sqlite"
 
+    def _compute_fallback_db_path(self, *, force_unique: bool = False) -> Path:
+        fallback_dir = get_fallback_root()
+        if not force_unique and self._is_default_path:
+            return fallback_dir / "seismicguard.db"
+        if force_unique:
+            return fallback_dir / f"seismicguard_rt_{os.getpid()}_{uuid4().hex[:8]}.db"
+        try:
+            key = str(self._requested_db_path.resolve())
+        except OSError:
+            key = str(self._requested_db_path)
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+        stem = self._requested_db_path.stem or "seismicguard"
+        return fallback_dir / f"{stem}_{digest}.db"
+
+    def _open_verified_connection(self, target: Path) -> sqlite3.Connection:
+        """Open SQLite at `target`, initialize schema, and verify write access."""
+        if str(target) != ":memory:":
+            if not _is_dir_writable(target.parent):
+                raise PermissionError(f"SQLite directory is not writable: {target.parent}")
+            if not _is_file_writable(target):
+                raise PermissionError(f"SQLite database file is not writable: {target}")
+        conn = sqlite3.connect(str(target), check_same_thread=False, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            self._init_schema_on(conn)
+            _probe_sqlite_writable(conn)
+            return conn
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+
+    def _open_initial_connection(self, raw_path: str) -> sqlite3.Connection:
+        if raw_path == ":memory:":
+            self.db_path = Path(":memory:")
+            return self._open_verified_connection(self.db_path)
+
+        requested = Path(raw_path)
+        prefer_fallback = self._is_default_path and is_serverless_env()
+
+        if not prefer_fallback:
+            try:
+                conn = self._open_verified_connection(requested)
+                self.db_path = requested
+                self.fallback_used = False
+                return conn
+            except Exception as exc:
+                if not _is_readonly_sqlite_error(exc):
+                    raise
+                logger.warning(
+                    "SQLite DB path '%s' is not writable (%s); falling back to temporary writable storage.",
+                    requested,
+                    exc,
+                )
+
+        # Fallback 1: writable directory under <tempdir>/seismicguard
+        try:
+            fallback_path = self._compute_fallback_db_path(force_unique=False)
+            _copy_seed_db_if_applicable(requested, fallback_path)
+            conn = self._open_verified_connection(fallback_path)
+            self.db_path = fallback_path
+            self.fallback_used = True
+            return conn
+        except Exception as exc:
+            logger.warning(
+                "Fallback SQLite path under tempdir failed (%s); falling back to in-memory SQLite.",
+                exc,
+            )
+
+        # Fallback 2: ultimate in-memory SQLite database
+        mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
+        mem_conn.row_factory = sqlite3.Row
+        if requested.is_file():
+            try:
+                if 0 < requested.stat().st_size <= MAX_SEED_COPY_BYTES:
+                    ro_uri = f"file:{requested.resolve().as_posix()}?mode=ro&immutable=1"
+                    src_conn = sqlite3.connect(ro_uri, uri=True)
+                    try:
+                        src_conn.backup(mem_conn)
+                    finally:
+                        src_conn.close()
+            except Exception:
+                pass
+        self._init_schema_on(mem_conn)
+        self.db_path = Path(":memory:")
+        self.fallback_used = True
+        return mem_conn
+
+    def _migrate_to_writable_fallback(self, reason: str = "") -> None:
+        """Transparently migrate a read-only/broken SQLite connection to a writable fallback DB."""
+        with self._lock:
+            old_conn = self._conn
+            old_path = self.db_path
+            old_size_ok = True
+            if str(old_path) != ":memory:":
+                try:
+                    if old_path.is_file() and old_path.stat().st_size > MAX_SEED_COPY_BYTES:
+                        old_size_ok = False
+                except OSError:
+                    old_size_ok = True
+
+            # Try temp-directory SQLite file first
+            try:
+                candidate = self._compute_fallback_db_path(force_unique=False)
+                same_as_old = False
+                if str(old_path) != ":memory:":
+                    try:
+                        same_as_old = candidate.resolve() == old_path.resolve()
+                    except OSError:
+                        same_as_old = str(candidate) == str(old_path)
+                if same_as_old or not _is_file_writable(candidate):
+                    candidate = self._compute_fallback_db_path(force_unique=True)
+
+                if not _is_dir_writable(candidate.parent):
+                    raise PermissionError(f"Fallback dir not writable: {candidate.parent}")
+
+                new_conn = sqlite3.connect(str(candidate), check_same_thread=False, timeout=30.0)
+                new_conn.row_factory = sqlite3.Row
+                try:
+                    if old_size_ok:
+                        try:
+                            old_conn.backup(new_conn)
+                        except Exception:
+                            pass
+                    self._init_schema_on(new_conn)
+                    _probe_sqlite_writable(new_conn)
+                except Exception:
+                    try:
+                        new_conn.close()
+                    except Exception:
+                        pass
+                    raise
+
+                self._conn = new_conn
+                self.db_path = candidate
+                self.fallback_used = True
+                logger.warning(
+                    "Migrated SQLite RunStore from '%s' to writable fallback '%s' (reason: %s)",
+                    old_path,
+                    candidate,
+                    reason,
+                )
+                try:
+                    old_conn.close()
+                except Exception:
+                    pass
+                return
+            except Exception as disk_exc:
+                logger.warning(
+                    "Disk fallback migration failed (%s); migrating RunStore to ':memory:'.",
+                    disk_exc,
+                )
+
+            # Ultimate fallback: in-memory SQLite
+            mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
+            mem_conn.row_factory = sqlite3.Row
+            if old_size_ok:
+                try:
+                    old_conn.backup(mem_conn)
+                except Exception:
+                    pass
+            self._init_schema_on(mem_conn)
+            self._conn = mem_conn
+            self.db_path = Path(":memory:")
+            self.fallback_used = True
+            try:
+                old_conn.close()
+            except Exception:
+                pass
+
+    def _run_write(self, op: Callable[[], _T]) -> _T:
+        """Execute a SQLite write under lock; transparently migrate and retry once on readonly errors."""
+        with self._lock:
+            try:
+                return op()
+            except Exception as exc:
+                if not _is_readonly_sqlite_error(exc):
+                    raise
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    pass
+                self._migrate_to_writable_fallback(reason=str(exc))
+                return op()
+
     def _init_schema(self) -> None:
         with self._lock:
-            cur = self._conn.cursor()
+            self._init_schema_on(self._conn)
+
+    def _init_schema_on(self, conn: sqlite3.Connection) -> None:
+        with self._lock:
+            cur = conn.cursor()
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS sessions (
                     session_id TEXT PRIMARY KEY,
@@ -163,7 +503,7 @@ class RunStore:
                 "CREATE INDEX IF NOT EXISTS idx_memory_created ON agent_memory (created_at DESC)"
             )
             self._init_platform_schema(cur)
-            self._conn.commit()
+            conn.commit()
 
     def _init_platform_schema(self, cur: sqlite3.Cursor) -> None:
         """Platform tables: users, design versions, PEC reviews, background jobs, ADK sessions."""
@@ -262,10 +602,12 @@ class RunStore:
     # Generic platform SQL helpers (used by auth_rbac, job_queue, session service)
     # ------------------------------------------------------------------
     def sql_exec(self, sql: str, params: tuple[Any, ...] = ()) -> int:
-        with self._lock:
+        def _op() -> int:
             cur = self._conn.execute(sql, params)
             self._conn.commit()
             return int(cur.rowcount)
+
+        return self._run_write(_op)
 
     def sql_one(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         with self._lock:
@@ -296,14 +638,15 @@ class RunStore:
 
     # ---- design versions ----
     def add_design_version(self, rec: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
+        version_id = rec.get("version_id") or f"ver_{uuid4().hex[:10]}"
+        created = _utc_now_iso()
+
+        def _op() -> None:
             row = self._conn.execute(
                 "SELECT COALESCE(MAX(version_number), 0) AS n FROM design_versions WHERE session_id = ?",
                 (rec["session_id"],),
             ).fetchone()
             number = int(row["n"]) + 1
-            version_id = rec.get("version_id") or f"ver_{uuid4().hex[:10]}"
-            created = _utc_now_iso()
             self._conn.execute(
                 "INSERT INTO design_versions (version_id, session_id, version_number, run_id, label, notes, "
                 "author_id, author_name, snapshot_json, snapshot_hash, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -314,6 +657,8 @@ class RunStore:
                 ),
             )
             self._conn.commit()
+
+        self._run_write(_op)
         return self.sql_one("SELECT * FROM design_versions WHERE version_id = ?", (version_id,)) or {}
 
     def list_design_versions(self, session_id: str) -> list[dict[str, Any]]:
@@ -519,91 +864,113 @@ class RunStore:
             }
             self.runs[resolved_id] = record
 
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO runs (
-                    run_id, session_id, iteration, label, building_spec_json,
-                    ground_motion_id, braces_json, dampers_json, jackets_json,
-                    source_ifc_path, boq_json, red_team_json, base_isolation_json, phasing_json, retrofit_plan_json, summary_json, telemetry_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    resolved_id,
-                    session_id,
-                    int(iteration),
-                    label,
-                    json.dumps(building_spec),
-                    ground_motion_id,
-                    json.dumps(braces),
-                    json.dumps(dampers_list),
-                    json.dumps(jackets_list),
-                    source_ifc_path,
-                    json.dumps(boq_dict),
+            def _persist() -> tuple[str, str, str, float, float, int, int, dict[str, Any]]:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO runs (
+                        run_id, session_id, iteration, label, building_spec_json,
+                        ground_motion_id, braces_json, dampers_json, jackets_json,
+                        source_ifc_path, boq_json, red_team_json, base_isolation_json, phasing_json, retrofit_plan_json, summary_json, telemetry_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
-                        json.dumps(red_team_report)
-                        if red_team_report is not None
-                        else None
+                        resolved_id,
+                        session_id,
+                        int(iteration),
+                        label,
+                        json.dumps(building_spec),
+                        ground_motion_id,
+                        json.dumps(braces),
+                        json.dumps(dampers_list),
+                        json.dumps(jackets_list),
+                        source_ifc_path,
+                        json.dumps(boq_dict),
+                        (
+                            json.dumps(red_team_report)
+                            if red_team_report is not None
+                            else None
+                        ),
+                        (
+                            json.dumps(base_isolation)
+                            if base_isolation is not None
+                            else None
+                        ),
+                        json.dumps(phasing_dict),
+                        json.dumps(plan_dict),
+                        json.dumps(summary),
+                        json.dumps(telemetry),
+                        now,
                     ),
+                )
+
+                session_runs = self.list_session_runs(session_id)
+                best = self.get_best_passing_run(session_id)
+                fallback_run = min(
+                    session_runs,
+                    key=lambda r: float(r["summary"].get("max_drift_pct", float("inf"))),
+                )
+                chosen = best or fallback_run
+                archetype_id = str(
+                    building_spec.get("id") or building_spec.get("name") or "custom"
+                )
+
+                existing = self._conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+                ).fetchone()
+                created_at = existing["created_at"] if existing else now
+                fragility_json = (
+                    existing["fragility_json"]
+                    if existing and "fragility_json" in existing.keys()
+                    else None
+                )
+
+                best_drift = float(chosen["summary"].get("max_drift_pct", 0.0))
+                best_cost = float(chosen["summary"].get("estimated_retrofit_cost_usd", 0.0))
+                passes_code = 1 if best is not None else 0
+
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO sessions (
+                        session_id, created_at, updated_at, archetype_id, ground_motion_id,
+                        best_run_id, best_drift_pct, best_cost_usd, passes_code, run_count, fragility_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
-                        json.dumps(base_isolation)
-                        if base_isolation is not None
-                        else None
+                        session_id,
+                        created_at,
+                        now,
+                        archetype_id,
+                        ground_motion_id,
+                        chosen["run_id"],
+                        best_drift,
+                        best_cost,
+                        passes_code,
+                        len(session_runs),
+                        fragility_json,
                     ),
-                    json.dumps(phasing_dict),
-                    json.dumps(plan_dict),
-                    json.dumps(summary),
-                    json.dumps(telemetry),
-                    now,
-                ),
-            )
-
-            session_runs = self.list_session_runs(session_id)
-            best = self.get_best_passing_run(session_id)
-            fallback_run = min(
-                session_runs,
-                key=lambda r: float(r["summary"].get("max_drift_pct", float("inf"))),
-            )
-            chosen = best or fallback_run
-            archetype_id = str(
-                building_spec.get("id") or building_spec.get("name") or "custom"
-            )
-
-            existing = self._conn.execute(
-                "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
-            ).fetchone()
-            created_at = existing["created_at"] if existing else now
-            fragility_json = (
-                existing["fragility_json"]
-                if existing and "fragility_json" in existing.keys()
-                else None
-            )
-
-            best_drift = float(chosen["summary"].get("max_drift_pct", 0.0))
-            best_cost = float(chosen["summary"].get("estimated_retrofit_cost_usd", 0.0))
-            passes_code = 1 if best is not None else 0
-
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO sessions (
-                    session_id, created_at, updated_at, archetype_id, ground_motion_id,
-                    best_run_id, best_drift_pct, best_cost_usd, passes_code, run_count, fragility_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
+                )
+                self._conn.commit()
+                return (
                     created_at,
-                    now,
                     archetype_id,
-                    ground_motion_id,
                     chosen["run_id"],
                     best_drift,
                     best_cost,
                     passes_code,
                     len(session_runs),
-                    fragility_json,
-                ),
-            )
-            self._conn.commit()
+                    chosen["summary"],
+                )
+
+            (
+                created_at,
+                archetype_id,
+                chosen_run_id,
+                best_drift,
+                best_cost,
+                passes_code,
+                run_count,
+                chosen_summary,
+            ) = self._run_write(_persist)
 
             self._mirror_session_to_firestore(
                 {
@@ -612,12 +979,12 @@ class RunStore:
                     "updated_at": now,
                     "archetype_id": archetype_id,
                     "ground_motion_id": ground_motion_id,
-                    "best_run_id": chosen["run_id"],
+                    "best_run_id": chosen_run_id,
                     "best_drift_pct": best_drift,
                     "best_cost_usd": best_cost,
                     "passes_code": bool(passes_code),
-                    "run_count": len(session_runs),
-                    "winning_summary": chosen["summary"],
+                    "run_count": run_count,
+                    "winning_summary": chosen_summary,
                 }
             )
             return resolved_id
@@ -630,11 +997,15 @@ class RunStore:
                 raise KeyError(f"Run '{run_id}' not found in RunStore.")
             run["red_team_report"] = report
             run["summary"]["red_team_passed"] = bool(report.get("red_team_passed"))
-            self._conn.execute(
-                "UPDATE runs SET red_team_json = ?, summary_json = ? WHERE run_id = ?",
-                (json.dumps(report), json.dumps(run["summary"]), run_id),
-            )
-            self._conn.commit()
+
+            def _op() -> None:
+                self._conn.execute(
+                    "UPDATE runs SET red_team_json = ?, summary_json = ? WHERE run_id = ?",
+                    (json.dumps(report), json.dumps(run["summary"]), run_id),
+                )
+                self._conn.commit()
+
+            self._run_write(_op)
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         """Retrieve a full simulation run (including 3D telemetry) by run_id."""
@@ -695,20 +1066,25 @@ class RunStore:
         """Persist fragility analysis JSON in SQLite sessions table and mirror economics to Firestore."""
         with self._lock:
             now = _utc_now_iso()
-            cur = self._conn.execute(
-                "UPDATE sessions SET fragility_json = ?, updated_at = ? WHERE session_id = ?",
-                (json.dumps(fragility_data), now, session_id),
-            )
-            if cur.rowcount == 0:
-                self._conn.execute(
-                    """
-                    INSERT OR REPLACE INTO sessions (
-                        session_id, created_at, updated_at, archetype_id, ground_motion_id, fragility_json
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (session_id, now, now, "custom", "unknown", json.dumps(fragility_data)),
+            payload = json.dumps(fragility_data)
+
+            def _op() -> None:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET fragility_json = ?, updated_at = ? WHERE session_id = ?",
+                    (payload, now, session_id),
                 )
-            self._conn.commit()
+                if cur.rowcount == 0:
+                    self._conn.execute(
+                        """
+                        INSERT OR REPLACE INTO sessions (
+                            session_id, created_at, updated_at, archetype_id, ground_motion_id, fragility_json
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (session_id, now, now, "custom", "unknown", payload),
+                    )
+                self._conn.commit()
+
+            self._run_write(_op)
             if self._firestore_client is not None:
                 try:
                     summary_doc = {
@@ -744,20 +1120,24 @@ class RunStore:
         with self._lock:
             now = _utc_now_iso()
             payload = json.dumps(data)
-            cur = self._conn.execute(
-                "UPDATE sessions SET pushover_json = ?, updated_at = ? WHERE session_id = ?",
-                (payload, now, session_id),
-            )
-            if cur.rowcount == 0:
-                self._conn.execute(
-                    """
-                    INSERT OR REPLACE INTO sessions (
-                        session_id, created_at, updated_at, archetype_id, ground_motion_id, pushover_json
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (session_id, now, now, "custom", "unknown", payload),
+
+            def _op() -> None:
+                cur = self._conn.execute(
+                    "UPDATE sessions SET pushover_json = ?, updated_at = ? WHERE session_id = ?",
+                    (payload, now, session_id),
                 )
-            self._conn.commit()
+                if cur.rowcount == 0:
+                    self._conn.execute(
+                        """
+                        INSERT OR REPLACE INTO sessions (
+                            session_id, created_at, updated_at, archetype_id, ground_motion_id, pushover_json
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (session_id, now, now, "custom", "unknown", payload),
+                    )
+                self._conn.commit()
+
+            self._run_write(_op)
 
     def get_session_pushover(self, session_id: str) -> dict[str, Any] | None:
         """Fetch persisted pushover analysis JSON for session_id."""
@@ -851,22 +1231,26 @@ class RunStore:
             ground_motion_id = str(payload.get("ground_motion_id") or "")
             summary = payload.get("summary") or {}
             budget_usd = float(summary.get("budget_usd", payload.get("budget_usd", 0.0)))
+            payload_json = json.dumps(payload)
 
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO portfolios (
-                    portfolio_id, created_at, ground_motion_id, budget_usd, payload_json
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    portfolio_id,
-                    created_at,
-                    ground_motion_id,
-                    budget_usd,
-                    json.dumps(payload),
-                ),
-            )
-            self._conn.commit()
+            def _op() -> None:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO portfolios (
+                        portfolio_id, created_at, ground_motion_id, budget_usd, payload_json
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        portfolio_id,
+                        created_at,
+                        ground_motion_id,
+                        budget_usd,
+                        payload_json,
+                    ),
+                )
+                self._conn.commit()
+
+            self._run_write(_op)
             return portfolio_id
 
     def get_portfolio(self, portfolio_id: str) -> dict[str, Any] | None:
@@ -911,12 +1295,16 @@ class RunStore:
 
     def save_session_negotiation(self, session_id: str, data: dict[str, Any]) -> None:
         """Persist infeasibility negotiation payload on a session."""
-        with self._lock:
+        payload = json.dumps(data)
+
+        def _op() -> None:
             self._conn.execute(
                 "UPDATE sessions SET negotiation_json = ? WHERE session_id = ?",
-                (json.dumps(data), session_id),
+                (payload, session_id),
             )
             self._conn.commit()
+
+        self._run_write(_op)
 
     def get_session_negotiation(self, session_id: str) -> dict[str, Any] | None:
         """Retrieve persisted infeasibility negotiation payload for a session."""
@@ -939,23 +1327,44 @@ class RunStore:
         winning_run_id: str | None = None,
     ) -> None:
         """Update session constraints after user negotiation and clear infeasibility flag."""
-        with self._lock:
+        constraints_json = json.dumps(updated_constraints)
+
+        def _op() -> None:
             if winning_run_id:
                 self._conn.execute(
                     "UPDATE sessions SET constraints_json = ?, winning_run_id = ?, negotiation_json = NULL WHERE session_id = ?",
-                    (json.dumps(updated_constraints), winning_run_id, session_id),
+                    (constraints_json, winning_run_id, session_id),
                 )
             else:
                 self._conn.execute(
                     "UPDATE sessions SET constraints_json = ?, negotiation_json = NULL WHERE session_id = ?",
-                    (json.dumps(updated_constraints), session_id),
+                    (constraints_json, session_id),
                 )
             self._conn.commit()
 
+        self._run_write(_op)
+
     def save_memory_lesson(self, record: dict[str, Any]) -> None:
         """Persist an episodic engineering lesson to SQLite (and mirror to Firestore if enabled)."""
-        with self._lock:
-            payload_json = json.dumps(record.get("payload") or {})
+        payload_json = json.dumps(record.get("payload") or {})
+        params = (
+            record["memory_id"],
+            record.get("created_at") or _utc_now_iso(),
+            record.get("session_id"),
+            record.get("footprint_shape", "Rect"),
+            int(record.get("stories") or 0),
+            record.get("site_class", "D"),
+            record.get("city_id"),
+            1 if record.get("has_soft_story") else 0,
+            1 if record.get("forbid_story1_braces") else 0,
+            record.get("winning_tech", "HYBRID"),
+            float(record.get("max_drift_pct") or 0.0),
+            float(record.get("cost_usd") or 0.0),
+            record.get("lesson_text", ""),
+            payload_json,
+        )
+
+        def _op() -> None:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO agent_memory (
@@ -964,24 +1373,11 @@ class RunStore:
                     winning_tech, max_drift_pct, cost_usd, lesson_text, payload_json
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (
-                    record["memory_id"],
-                    record.get("created_at") or _utc_now_iso(),
-                    record.get("session_id"),
-                    record.get("footprint_shape", "Rect"),
-                    int(record.get("stories") or 0),
-                    record.get("site_class", "D"),
-                    record.get("city_id"),
-                    1 if record.get("has_soft_story") else 0,
-                    1 if record.get("forbid_story1_braces") else 0,
-                    record.get("winning_tech", "HYBRID"),
-                    float(record.get("max_drift_pct") or 0.0),
-                    float(record.get("cost_usd") or 0.0),
-                    record.get("lesson_text", ""),
-                    payload_json,
-                ),
+                params,
             )
             self._conn.commit()
+
+        self._run_write(_op)
         if getattr(self, "_firestore", None) is not None:
             try:
                 self._firestore.collection("agent_memory").document(record["memory_id"]).set(record)

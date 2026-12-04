@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 from collections import Counter
 from typing import Any
+from uuid import uuid4
 
 from google.adk.tools import ToolContext
 from pydantic import ValidationError
@@ -107,9 +109,61 @@ def _detect_hinge_migration(
     return False
 
 
+def _safe_save_run_to_store(**kwargs: Any) -> str:
+    """Persist a run via run_store, falling back to in-memory cache if SQLite is read-only."""
+    try:
+        return run_store.save_run(**kwargs)
+    except (sqlite3.OperationalError, sqlite3.DatabaseError, PermissionError, OSError):
+        resolved_id = kwargs.get("run_id") or f"run_{kwargs.get('iteration', 0)}_{uuid4().hex[:8]}"
+        braces = list(kwargs.get("braces") or [])
+        dampers = list(kwargs.get("dampers") or [])
+        jackets = list(kwargs.get("jackets") or [])
+        base_iso = kwargs.get("base_isolation")
+        summary = kwargs.get("summary") or {}
+        run_store.runs[resolved_id] = {
+            "run_id": resolved_id,
+            "session_id": kwargs["session_id"],
+            "iteration": int(kwargs.get("iteration", 0)),
+            "label": kwargs.get("label", ""),
+            "building_spec": kwargs["building_spec"],
+            "ground_motion_id": kwargs["ground_motion_id"],
+            "braces": braces,
+            "dampers": dampers,
+            "jackets": jackets,
+            "source_ifc_path": kwargs.get("source_ifc_path"),
+            "boq": dict(kwargs.get("boq") or summary.get("boq") or {}),
+            "red_team_report": kwargs.get("red_team_report"),
+            "base_isolation": base_iso,
+            "plan": {
+                "braces": braces,
+                "dampers": dampers,
+                "jackets": jackets,
+                "base_isolation": base_iso,
+            },
+            "phasing_schedule": dict(
+                kwargs.get("phasing_schedule") or summary.get("phasing_schedule") or {}
+            ),
+            "summary": summary,
+            "telemetry": kwargs.get("telemetry") or {},
+        }
+        return resolved_id
+
+
+def _safe_list_session_runs(session_id: str) -> list[dict[str, Any]]:
+    """List session runs via run_store with in-memory fallback on SQLite errors."""
+    try:
+        return run_store.list_session_runs(session_id)
+    except (sqlite3.OperationalError, sqlite3.DatabaseError, PermissionError, OSError):
+        matches = [
+            r for r in run_store.runs.values() if r.get("session_id") == session_id
+        ]
+        matches.sort(key=lambda r: int(r.get("iteration", 0)))
+        return matches
+
+
 def compute_pareto_frontier(session_id: str) -> dict[str, Any]:
     """Compute non-dominated Pareto-optimal designs across cost, carbon, and drift for session_id."""
-    runs = run_store.list_session_runs(session_id)
+    runs = _safe_list_session_runs(session_id)
     all_runs_compact: list[dict[str, Any]] = []
 
     for r in runs:
@@ -363,9 +417,6 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
     city_id = tool_context.state.get("city_id")
     risk_category = str(tool_context.state.get("risk_category", "II"))
     masonry_infill = bool(tool_context.state.get("masonry_infill", False))
-    city_id = tool_context.state.get("city_id")
-    risk_category = str(tool_context.state.get("risk_category", "II"))
-    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
     res = _run_simulation_locked(
         building,
         gm,
@@ -418,7 +469,7 @@ def run_baseline_simulation(tool_context: ToolContext) -> dict[str, Any]:
         "runtime_sec": res.runtime_sec,
     }
 
-    run_id = run_store.save_run(
+    run_id = _safe_save_run_to_store(
         session_id=session_id,
         iteration=0,
         label="Unretrofitted Baseline",
@@ -635,9 +686,6 @@ def test_multi_tech_retrofit(
     city_id = tool_context.state.get("city_id")
     risk_category = str(tool_context.state.get("risk_category", "II"))
     masonry_infill = bool(tool_context.state.get("masonry_infill", False))
-    city_id = tool_context.state.get("city_id")
-    risk_category = str(tool_context.state.get("risk_category", "II"))
-    masonry_infill = bool(tool_context.state.get("masonry_infill", False))
     res = _run_simulation_locked(
         building,
         gm,
@@ -730,7 +778,7 @@ def test_multi_tech_retrofit(
         "runtime_sec": res.runtime_sec,
     }
 
-    run_id = run_store.save_run(
+    run_id = _safe_save_run_to_store(
         session_id=session_id,
         iteration=iteration,
         label=label,
@@ -859,7 +907,12 @@ def run_red_team_stress_test(run_id: str, tool_context: ToolContext) -> dict[str
         "worst_case_scenario": worst["name"],
         "failure_reasons": failure_reasons,
     }
-    run_store.update_run_red_team(run_id, report)
+    try:
+        run_store.update_run_red_team(run_id, report)
+    except (sqlite3.OperationalError, sqlite3.DatabaseError, PermissionError, OSError):
+        run["red_team_report"] = report
+        if isinstance(run.get("summary"), dict):
+            run["summary"]["red_team_passed"] = bool(report.get("red_team_passed"))
     tool_context.state["last_red_team_report"] = report
     return report
 
@@ -974,13 +1027,16 @@ def retrieve_engineering_memory_tool(tool_context: ToolContext) -> dict[str, Any
     site_class = str(tool_context.state.get("site_class") or "D")
     city_id = tool_context.state.get("city_id")
     constraints = _get_active_constraints(tool_context)
-    res = retrieve_engineering_memory(
-        building_spec=building,
-        site_class=site_class,
-        city_id=city_id,
-        forbid_story1_braces=constraints.forbid_story1_braces,
-        top_k=3,
-    )
+    try:
+        res = retrieve_engineering_memory(
+            building_spec=building,
+            site_class=site_class,
+            city_id=city_id,
+            forbid_story1_braces=constraints.forbid_story1_braces,
+            top_k=3,
+        )
+    except Exception:
+        res = {"memory_hits": 0, "backend": "memory", "lessons": []}
     tool_context.state["memory_context"] = res
     return res
 
@@ -1007,15 +1063,18 @@ def record_engineering_lesson_tool(
     site_class = str(tool_context.state.get("site_class") or "D")
     city_id = tool_context.state.get("city_id")
     constraints = tool_context.state.get("constraints") or {}
-    return record_engineering_lesson(
-        session_id=session_id,
-        building_spec=building,
-        winning_run=winning_run,
-        rejected_runs=rejected_runs,
-        site_class=site_class,
-        city_id=city_id,
-        constraints=constraints,
-    )
+    try:
+        return record_engineering_lesson(
+            session_id=session_id,
+            building_spec=building,
+            winning_run=winning_run,
+            rejected_runs=rejected_runs,
+            site_class=site_class,
+            city_id=city_id,
+            constraints=constraints,
+        )
+    except Exception as exc:
+        return {"saved": False, "reason": str(exc)}
 
 
 def search_building_code_clauses_tool(

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from agent.store import run_store
+from agent.store import resolve_writable_dir, run_store
 from engine.pdf_report import generate_portfolio_triage_pdf
 from engine.portfolio import (
     MUNICIPAL_PORTFOLIO_PRESETS,
@@ -20,8 +20,7 @@ from engine.portfolio import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-EXPORTS_DIR = BASE_DIR / "exports"
-EXPORTS_DIR.mkdir(exist_ok=True)
+EXPORTS_DIR = resolve_writable_dir(BASE_DIR / "exports", "exports")
 
 router = APIRouter(tags=["portfolio"])
 

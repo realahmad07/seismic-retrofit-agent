@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 from collections import Counter
 from typing import Any, Literal
 from uuid import uuid4
@@ -18,6 +19,9 @@ from pydantic import ValidationError
 
 from agent.store import run_store
 from agent.tools import (
+    _run_simulation_locked,
+    _safe_list_session_runs,
+    _safe_save_run_to_store,
     _valid_bounds_summary,
     _validate_bay_item,
     compute_pareto_frontier,
@@ -151,7 +155,7 @@ def _execute_plan_simulation(
 ) -> dict[str, Any]:
     """Run OpenSeesPy simulation for a RetrofitPlan and persist as 'Copilot Edit'."""
     gm = get_ground_motion(ground_motion_id)
-    res = run_simulation(
+    res = _run_simulation_locked(
         building,
         gm,
         retrofit_plan=plan,
@@ -160,7 +164,7 @@ def _execute_plan_simulation(
         site_class=site_class,
         aftershock=aftershock,
     )
-    existing_runs = run_store.list_session_runs(session_id)
+    existing_runs = _safe_list_session_runs(session_id)
     next_iter = max((int(r.get("iteration", 0)) for r in existing_runs), default=0) + 1
     label = "Copilot Edit"
     summary = _summarize_simulation(
@@ -171,7 +175,7 @@ def _execute_plan_simulation(
         baseline_drift_pct=baseline_drift_pct,
         target_drift_pct=constraints.target_drift_pct,
     )
-    new_run_id = run_store.save_run(
+    new_run_id = _safe_save_run_to_store(
         session_id=session_id,
         iteration=next_iter,
         label=label,
@@ -186,7 +190,7 @@ def _execute_plan_simulation(
         summary=summary,
         telemetry=res.telemetry,
     )
-    saved = run_store.get_run(new_run_id)
+    saved = run_store.get_run(new_run_id) or run_store.runs.get(new_run_id)
     assert saved is not None
     return saved
 
@@ -209,6 +213,11 @@ def _execute_red_team_for_run(
         braces=[BraceSpec.model_validate(b) for b in run.get("braces", [])],
         dampers=[DamperSpec.model_validate(d) for d in run.get("dampers", [])],
         jackets=[ColumnJacketSpec.model_validate(j) for j in run.get("jackets", [])],
+        base_isolation=(
+            BaseIsolationSpec.model_validate(run["base_isolation"])
+            if run.get("base_isolation")
+            else None
+        ),
     )
 
     stress_matrix = [
@@ -222,7 +231,7 @@ def _execute_red_team_for_run(
 
     for label_sc, gm_id, angle in stress_matrix:
         gm = get_ground_motion(gm_id)
-        res = run_simulation(
+        res = _run_simulation_locked(
             building,
             gm,
             retrofit_plan=plan,
@@ -281,7 +290,12 @@ def _execute_red_team_for_run(
         "worst_case_scenario": worst["name"],
         "failure_reasons": failure_reasons,
     }
-    run_store.update_run_red_team(run_id, report)
+    try:
+        run_store.update_run_red_team(run_id, report)
+    except (sqlite3.OperationalError, sqlite3.DatabaseError, PermissionError, OSError):
+        run["red_team_report"] = report
+        if isinstance(run.get("summary"), dict):
+            run["summary"]["red_team_passed"] = bool(report.get("red_team_passed"))
     return report
 
 
@@ -377,7 +391,7 @@ def _dedup_braces(existing: list[BraceSpec], additions: list[BraceSpec]) -> list
     for b in additions:
         key = (b.story, b.axis, b.bay_index, b.grid_line)
         if key not in seen:
-            seen.add(b)
+            seen.add(key)
             out.append(b)
     return out
 
@@ -577,7 +591,7 @@ async def _run_live_adk_turn(
             "runs": pareto.get("all_runs_compact", [])[:12],
         }
 
-    model_name = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+    model_name = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     agent = LlmAgent(
         name="structural_copilot_agent",
         model=model_name,

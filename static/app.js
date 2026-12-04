@@ -2892,71 +2892,144 @@ function launchAutonomousAgent() {
 
   const es = new EventSource(`/api/agent/stream?${params.toString()}`);
   state.eventSource = es;
+  let streamCompleted = false;
+
+  const finishStream = () => {
+    streamCompleted = true;
+    try {
+      es.close();
+    } catch {
+      // ignore close errors
+    }
+    if (state.eventSource === es) state.eventSource = null;
+    setButtonsBusy(false);
+  };
 
   es.onmessage = async (msg) => {
-    const ev = JSON.parse(msg.data);
+    let ev;
+    try {
+      ev = JSON.parse(msg.data);
+    } catch {
+      return;
+    }
+    if (!ev || typeof ev !== "object") return;
+    if (ev.session_id) state.activeSessionId = ev.session_id;
     const agent = ev.agent || null;
-    if (ev.event === "memory_hit") {
-      renderMemoryHitCard(ev);
-    } else if (ev.event === "tournament_start") {
-      ensureTournamentCard();
-    } else if (ev.event === "specialist_result") {
-      updateTournamentSpecialist(ev);
-    } else if (ev.event === "infeasibility_negotiation") {
-      renderInfeasibilityNegotiationCard(ev);
-    } else if (ev.type === "tool_call") {
-      appendTrace("tool-call", `CALL ${ev.name}(${JSON.stringify(ev.args)})`, agent);
-    } else if (ev.type === "tool_result") {
-      const res = ev.result || {};
-      if (res.max_drift_pct != null) {
-        const warn = res.hinge_migration_warning ? " [MIGRATION WARN]" : "";
+
+    try {
+      if (ev.event === "session_start") {
+        appendTrace("role-diagnostician", ev.message || "Started Autonomous Retrofit Pipeline", agent || "system");
+      } else if (ev.event === "agent_message") {
+        appendTrace("role-diagnostician", ev.message || "", agent || "diagnostician_agent");
+        if (ev.run_id && !state.sessionRuns.some((r) => r.run_id === ev.run_id)) {
+          state.sessionRuns.push({
+            run_id: ev.run_id,
+            iteration: 0,
+            label: "Baseline (Unretrofitted)",
+            summary: ev.summary || {},
+          });
+          await selectRun(ev.run_id, false);
+        }
+      } else if (ev.event === "memory_hit") {
+        renderMemoryHitCard(ev);
+      } else if (ev.event === "tournament_start") {
+        ensureTournamentCard();
+      } else if (ev.event === "specialist_result") {
+        updateTournamentSpecialist(ev);
+        if (ev.run_id && !state.sessionRuns.some((r) => r.run_id === ev.run_id)) {
+          state.sessionRuns.push({
+            run_id: ev.run_id,
+            iteration: state.sessionRuns.length,
+            label: `Specialist: ${(ev.specialist_tag || "Retrofit").replace("_", " ")}`,
+            summary: {
+              max_drift_pct: ev.max_drift_pct,
+              estimated_retrofit_cost_usd: ev.cost_usd,
+              passes_code: ev.passes_code,
+              base_isolated: ev.base_isolated,
+            },
+          });
+        }
+      } else if (ev.event === "infeasibility_negotiation") {
+        renderInfeasibilityNegotiationCard(ev);
+      } else if (ev.event === "memory_saved") {
         appendTrace(
-          res.hinge_migration_warning ? "warning" : "tool-result",
-          `RESULT ${ev.name}: drift=${res.max_drift_pct}% | cost=$${res.estimated_retrofit_cost_usd ?? 0} | pass=${res.passes_code}${warn}`,
-          agent
+          "tool-result",
+          `Episodic memory saved: ${ev.lesson_text || ev.winning_tech || "verified case"}`,
+          agent || "pareto_reflector_agent"
         );
-      } else if (res.scenarios) {
-        appendTrace("role-redteam", `Red-Team ${res.run_id}: passed=${res.red_team_passed} (${res.worst_case_scenario})`, agent);
-      } else {
-        appendTrace("tool-result", `RESULT ${ev.name}: ${res.error ? `ERR ${res.error}` : "OK"}`, agent);
+      } else if (ev.event === "session_complete") {
+        streamCompleted = true;
+        if (ev.runs_summary?.length) state.sessionRuns = ev.runs_summary;
+        if (ev.pareto) state.pareto = ev.pareto;
+        const bestId =
+          ev.best_run_id ||
+          ev.pareto?.winners?.lowest_cost_run_id ||
+          ev.pareto?.winners?.safest_drift_run_id ||
+          state.sessionRuns[state.sessionRuns.length - 1]?.run_id;
+        if (bestId) await selectRun(bestId, true);
+        if (ev.text) {
+          el.reportDetails.classList.remove("hidden");
+          el.reportDetails.open = true;
+          el.reportBody.textContent = ev.text;
+        }
+        await refreshSessions();
+        if (ev.session_id) await fetchAndHydrateFragility(ev.session_id);
+        finishStream();
+      } else if (ev.type === "tool_call") {
+        appendTrace("tool-call", `CALL ${ev.name}(${JSON.stringify(ev.args)})`, agent);
+      } else if (ev.type === "tool_result") {
+        const res = ev.result || {};
+        if (res.max_drift_pct != null) {
+          const warn = res.hinge_migration_warning ? " [MIGRATION WARN]" : "";
+          appendTrace(
+            res.hinge_migration_warning ? "warning" : "tool-result",
+            `RESULT ${ev.name}: drift=${res.max_drift_pct}% | cost=$${res.estimated_retrofit_cost_usd ?? 0} | pass=${res.passes_code}${warn}`,
+            agent
+          );
+        } else if (res.scenarios) {
+          appendTrace("role-redteam", `Red-Team ${res.run_id}: passed=${res.red_team_passed} (${res.worst_case_scenario})`, agent);
+        } else {
+          appendTrace("tool-result", `RESULT ${ev.name}: ${res.error ? `ERR ${res.error}` : "OK"}`, agent);
+        }
+        if (ev.run_id && !res.scenarios) {
+          const iter = res.iteration ?? state.sessionRuns.length;
+          state.sessionRuns.push({
+            run_id: ev.run_id,
+            iteration: iter,
+            label: res.label || `Iter ${iter}`,
+            summary: res,
+          });
+          await selectRun(ev.run_id, state.sessionRuns.length > 1);
+        }
+      } else if (ev.type === "agent_thought") {
+        appendTrace("agent-thought", ev.text, agent);
+      } else if (ev.type === "final_report") {
+        streamCompleted = true;
+        if (ev.runs_summary?.length) state.sessionRuns = ev.runs_summary;
+        if (ev.pareto) state.pareto = ev.pareto;
+        if (ev.best_run_id) await selectRun(ev.best_run_id, true);
+        if (ev.text) {
+          el.reportDetails.classList.remove("hidden");
+          el.reportDetails.open = true;
+          el.reportBody.textContent = ev.text;
+        }
+        await refreshSessions();
+        if (ev.session_id) await fetchAndHydrateFragility(ev.session_id);
+        finishStream();
+      } else if (ev.type === "error" || ev.event === "error") {
+        appendTrace("error", ev.message || "Agent stream error", agent);
+        finishStream();
       }
-      if (ev.run_id && !res.scenarios) {
-        const iter = res.iteration ?? state.sessionRuns.length;
-        state.sessionRuns.push({
-          run_id: ev.run_id,
-          iteration: iter,
-          label: res.label || `Iter ${iter}`,
-          summary: res,
-        });
-        await selectRun(ev.run_id, state.sessionRuns.length > 1);
-      }
-    } else if (ev.type === "agent_thought") {
-      appendTrace("agent-thought", ev.text, agent);
-    } else if (ev.type === "final_report") {
-      state.activeSessionId = ev.session_id;
-      if (ev.runs_summary?.length) state.sessionRuns = ev.runs_summary;
-      if (ev.pareto) state.pareto = ev.pareto;
-      if (ev.best_run_id) await selectRun(ev.best_run_id, true);
-      if (ev.text) {
-        el.reportDetails.classList.remove("hidden");
-        el.reportDetails.open = true;
-        el.reportBody.textContent = ev.text;
-      }
-      await refreshSessions();
-      await fetchAndHydrateFragility(ev.session_id);
-      es.close();
-      setButtonsBusy(false);
-    } else if (ev.type === "error") {
-      appendTrace("error", ev.message || "Agent stream error", agent);
-      es.close();
-      setButtonsBusy(false);
+    } catch (err) {
+      appendTrace("error", `Agent update error: ${err?.message || String(err)}`, agent);
+      if (streamCompleted) finishStream();
     }
   };
 
   es.onerror = () => {
-    appendTrace("error", "SSE connection closed.");
-    es.close();
-    setButtonsBusy(false);
+    if (streamCompleted) return;
+    appendTrace("error", "Autonomous agent stream interrupted. Please retry or use Quick Compare.");
+    finishStream();
   };
 }
 
@@ -4208,9 +4281,15 @@ async function submitCopilotPrompt(message) {
         ...(window.SGI18n ? window.SGI18n.copilotPayload(prompt) : { language: "en" }),
       }),
     });
-    const data = await resp.json();
+    const rawText = await resp.text();
+    let data = {};
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = { detail: rawText ? rawText.slice(0, 240) : `HTTP ${resp.status}` };
+    }
     if (!resp.ok) {
-      appendTrace("error", data.detail || "Copilot request failed.");
+      appendTrace("error", data.detail || `Copilot request failed (HTTP ${resp.status}).`);
       return;
     }
 
@@ -5234,8 +5313,8 @@ function updateTournamentSpecialist(payload) {
     <span class="micro-badge ${badgeCls}">${badgeTxt}</span>
   `;
   col.onclick = () => {
-    if (payload.run_id && typeof selectRunById === "function") {
-      selectRunById(payload.run_id);
+    if (payload.run_id) {
+      selectRun(payload.run_id, true);
     }
   };
 }
@@ -5266,27 +5345,34 @@ function renderInfeasibilityNegotiationCard(payload) {
   card.querySelectorAll(".neg-opt-btn").forEach((btn, idx) => {
     btn.addEventListener("click", async () => {
       const opt = (payload.options || [])[idx];
-      if (!opt || !state.activeSessionId) return;
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/negotiate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          option_id: opt.id,
-          relaxed_constraints: opt.relaxed_constraints || {},
-          recommended_run_id: opt.recommended_run_id || null,
-        }),
-      });
-      if (resp.ok) {
-        const res = await resp.json();
-        btn.classList.add("approved");
-        const badge = btn.querySelector(".badge-cobalt");
-        if (badge) {
-          badge.className = "micro-badge badge-pass";
-          badge.textContent = "APPROVED";
+      const sid = payload.session_id || state.activeSessionId;
+      if (!opt || !sid) return;
+      try {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}/negotiate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            option_id: opt.id,
+            relaxed_constraints: opt.relaxed_constraints || {},
+            recommended_run_id: opt.recommended_run_id || null,
+          }),
+        });
+        if (resp.ok) {
+          const res = await resp.json();
+          btn.classList.add("approved");
+          const badge = btn.querySelector(".badge-cobalt");
+          if (badge) {
+            badge.className = "micro-badge badge-pass";
+            badge.textContent = "APPROVED";
+          }
+          if (res.active_run_id) {
+            await selectRun(res.active_run_id, true);
+          }
+        } else {
+          appendTrace("error", `Constraint relaxation failed (HTTP ${resp.status}).`);
         }
-        if (res.active_run_id && typeof selectRunById === "function") {
-          selectRunById(res.active_run_id);
-        }
+      } catch (err) {
+        appendTrace("error", `Constraint relaxation error: ${err?.message || String(err)}`);
       }
     });
   });

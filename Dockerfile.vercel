@@ -25,6 +25,8 @@ RUN python -c "import openseespy.opensees as ops; import ifcopenshell; import ez
 
 COPY . .
 
+RUN mkdir -p /app/data /app/uploads /app/exports /app/samples && chmod 777 /app/data /app/uploads /app/exports /app/samples
+
 EXPOSE 8080
 
 CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1"]

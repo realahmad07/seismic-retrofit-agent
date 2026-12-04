@@ -197,8 +197,8 @@ def seed_demo_users(store: RunStore | None = None) -> None:
         ("admin@seismicguard.pk", "demo123", "SeismicGuard Admin", "admin", "PEC-STRUCT-00001"),
     ]
     for email, pw, name, role, pec in demos:
-        if db.get_user_by_email(email) is None:
-            try:
+        try:
+            if db.get_user_by_email(email) is None:
                 register_user(
                     email=email,
                     password=pw,
@@ -207,8 +207,8 @@ def seed_demo_users(store: RunStore | None = None) -> None:
                     pec_license=pec,
                     store=db,
                 )
-            except Exception:
-                pass
+        except Exception:
+            pass
 
 
 def extract_bearer_token(request: Request) -> str | None:

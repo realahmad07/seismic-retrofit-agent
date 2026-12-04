@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any, AsyncGenerator
 from uuid import uuid4
@@ -11,12 +12,16 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
 from google.adk.runners import Runner
+from google.adk.sessions import BaseSessionService, InMemorySessionService
 from google.genai import types
 
 from agent.memory import record_engineering_lesson, retrieve_engineering_memory
 from agent.negotiator import analyze_infeasibility
 from agent.store import SQLiteADKSessionService, adk_session_service, run_store
 from agent.tools import (
+    _run_simulation_locked,
+    _safe_list_session_runs,
+    _safe_save_run_to_store,
     compute_pareto_frontier,
     get_pareto_frontier,
     ground_run_code_clauses_tool,
@@ -270,16 +275,143 @@ def create_adversarial_pipeline() -> SequentialAgent:
     )
 
 
+_DB_FALLBACK_ERRORS = (
+    sqlite3.OperationalError,
+    sqlite3.DatabaseError,
+    PermissionError,
+    OSError,
+)
+
+
+class _ResilientADKSessionService(BaseSessionService):
+    """Wraps a persistent ADK SessionService and transparently falls back to InMemorySessionService on readonly DB errors."""
+
+    def __init__(self, primary: BaseSessionService) -> None:
+        self._primary = primary
+        self._fallback = InMemorySessionService()
+        self._use_fallback = False
+
+    async def create_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        state: dict[str, Any] | None = None,
+        session_id: str | None = None,
+    ) -> Any:
+        if self._use_fallback:
+            return await self._fallback.create_session(
+                app_name=app_name, user_id=user_id, state=state, session_id=session_id
+            )
+        try:
+            return await self._primary.create_session(
+                app_name=app_name, user_id=user_id, state=state, session_id=session_id
+            )
+        except _DB_FALLBACK_ERRORS:
+            self._use_fallback = True
+            return await self._fallback.create_session(
+                app_name=app_name, user_id=user_id, state=state, session_id=session_id
+            )
+
+    async def get_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+        config: Any = None,
+    ) -> Any:
+        if self._use_fallback:
+            return await self._fallback.get_session(
+                app_name=app_name, user_id=user_id, session_id=session_id, config=config
+            )
+        try:
+            return await self._primary.get_session(
+                app_name=app_name, user_id=user_id, session_id=session_id, config=config
+            )
+        except _DB_FALLBACK_ERRORS:
+            self._use_fallback = True
+            return await self._fallback.get_session(
+                app_name=app_name, user_id=user_id, session_id=session_id, config=config
+            )
+
+    async def list_sessions(
+        self,
+        *,
+        app_name: str,
+        user_id: str | None = None,
+    ) -> Any:
+        if self._use_fallback:
+            return await self._fallback.list_sessions(app_name=app_name, user_id=user_id)
+        try:
+            return await self._primary.list_sessions(app_name=app_name, user_id=user_id)
+        except _DB_FALLBACK_ERRORS:
+            self._use_fallback = True
+            return await self._fallback.list_sessions(app_name=app_name, user_id=user_id)
+
+    async def delete_session(
+        self,
+        *,
+        app_name: str,
+        user_id: str,
+        session_id: str,
+    ) -> None:
+        if self._use_fallback:
+            await self._fallback.delete_session(
+                app_name=app_name, user_id=user_id, session_id=session_id
+            )
+            return
+        try:
+            await self._primary.delete_session(
+                app_name=app_name, user_id=user_id, session_id=session_id
+            )
+        except _DB_FALLBACK_ERRORS:
+            self._use_fallback = True
+            await self._fallback.delete_session(
+                app_name=app_name, user_id=user_id, session_id=session_id
+            )
+
+    async def append_event(self, session: Any, event: Any) -> Any:
+        if not self._use_fallback:
+            try:
+                return await self._primary.append_event(session=session, event=event)
+            except _DB_FALLBACK_ERRORS:
+                self._use_fallback = True
+        existing = await self._fallback.get_session(
+            app_name=session.app_name,
+            user_id=session.user_id,
+            session_id=session.id,
+        )
+        if existing is None:
+            await self._fallback.create_session(
+                app_name=session.app_name,
+                user_id=session.user_id,
+                session_id=session.id,
+                state=dict(getattr(session, "state", None) or {}),
+            )
+        return await self._fallback.append_event(session=session, event=event)
+
+
+def _resolve_resilient_session_service(
+    session_service: BaseSessionService | None = None,
+) -> BaseSessionService:
+    """Return a session service that never crashes on readonly SQLite errors."""
+    target = session_service or adk_session_service
+    if isinstance(target, (InMemorySessionService, _ResilientADKSessionService)):
+        return target
+    return _ResilientADKSessionService(target)
+
+
 def create_persistent_adk_runner(
     *,
     app_name: str = "seismicguard_adk",
-    session_service: SQLiteADKSessionService | None = None,
+    session_service: SQLiteADKSessionService | BaseSessionService | None = None,
 ) -> Runner:
-    """Create a Google ADK Runner backed by the persistent SQLiteADKSessionService."""
+    """Create a Google ADK Runner backed by persistent SQLite with automatic InMemory fallback."""
     return Runner(
         app_name=app_name,
         agent=create_adversarial_pipeline(),
-        session_service=session_service or adk_session_service,
+        session_service=_resolve_resilient_session_service(session_service),
     )
 
 
@@ -302,11 +434,21 @@ async def run_retrofit_session_stream(
     resolved_site_class = (site_class or "D").strip().upper()
     resolved_aftershock = bool(aftershock)
 
-    if source_type == "ifc":
-        building, _ = parse_ifc_to_building_spec(source_id_or_path)
-    else:
-        building = get_archetype(source_id_or_path)
-    gm = get_ground_motion(ground_motion_id)
+    try:
+        if source_type == "ifc":
+            building, _ = parse_ifc_to_building_spec(source_id_or_path)
+        else:
+            building = get_archetype(source_id_or_path)
+        gm = get_ground_motion(ground_motion_id)
+    except Exception as exc:
+        yield {
+            "event": "error",
+            "type": "error",
+            "session_id": resolved_session_id,
+            "agent": "system",
+            "message": f"Failed to load building or ground motion: {exc}",
+        }
+        return
 
     yield {
         "event": "session_start",
@@ -315,15 +457,16 @@ async def run_retrofit_session_stream(
         "message": f"Started ADK Parallel Tournament for {building.name} @ {gm.name} (Site {resolved_site_class})",
     }
 
-    # Persist ADK session state in SQLite so session metadata survives restarts (#14)
+    # Persist ADK session state in SQLite with seamless InMemorySessionService fallback on readonly DB (#14)
+    session_svc = _resolve_resilient_session_service(adk_session_service)
     try:
-        existing_adk = await adk_session_service.get_session(
+        existing_adk = await session_svc.get_session(
             app_name="seismicguard_adk",
             user_id="structural_engineer",
             session_id=resolved_session_id,
         )
         if existing_adk is None:
-            await adk_session_service.create_session(
+            await session_svc.create_session(
                 app_name="seismicguard_adk",
                 user_id="structural_engineer",
                 session_id=resolved_session_id,
@@ -341,13 +484,16 @@ async def run_retrofit_session_stream(
         pass
 
     # Stage 1: Diagnostician + Episodic Memory Retrieval
-    mem = retrieve_engineering_memory(
-        building_spec=building,
-        site_class=resolved_site_class,
-        city_id=city_id,
-        forbid_story1_braces=resolved_constraints.forbid_story1_braces,
-        top_k=3,
-    )
+    try:
+        mem = retrieve_engineering_memory(
+            building_spec=building,
+            site_class=resolved_site_class,
+            city_id=city_id,
+            forbid_story1_braces=resolved_constraints.forbid_story1_braces,
+            top_k=3,
+        )
+    except Exception:
+        mem = {"memory_hits": 0, "backend": "memory", "lessons": []}
     if mem.get("memory_hits", 0) > 0:
         yield {
             "event": "memory_hit",
@@ -359,7 +505,7 @@ async def run_retrofit_session_stream(
         }
 
     base_res = await asyncio.to_thread(
-        run_simulation,
+        _run_simulation_locked,
         building,
         gm,
         bidirectional=True,
@@ -390,7 +536,7 @@ async def run_retrofit_session_stream(
         "phasing_schedule": base_res.phasing_schedule,
         "runtime_sec": base_res.runtime_sec,
     }
-    base_run_id = run_store.save_run(
+    base_run_id = _safe_save_run_to_store(
         session_id=resolved_session_id,
         iteration=0,
         label="Baseline (Unretrofitted)",
@@ -407,10 +553,11 @@ async def run_retrofit_session_stream(
         "session_id": resolved_session_id,
         "agent": "diagnostician_agent",
         "run_id": base_run_id,
+        "summary": base_summary,
         "message": f"Baseline: T1={base_res.T1_sec}s, Drift={base_res.max_drift_pct}%, Shear={base_res.peak_base_shear_kn} kN.",
     }
 
-    # Stage 2: Parallel 3-Specialist Tournament (ProcessPoolExecutor for OpenSeesPy C++ isolation)
+    # Stage 2: Parallel 3-Specialist Tournament (ProcessPoolExecutor locally; locked sequential fallback on serverless/Vercel)
     yield {
         "event": "tournament_start",
         "session_id": resolved_session_id,
@@ -434,11 +581,59 @@ async def run_retrofit_session_stream(
     ]
 
     max_workers = 2 if os.getenv("K_SERVICE") else 3
+    disable_multiproc = bool(
+        os.getenv("VERCEL")
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        or os.getenv("SEISMICGUARD_DISABLE_MULTIPROC")
+    )
     loop = asyncio.get_running_loop()
 
+    def _run_sequential_locked() -> list[dict[str, Any]]:
+        outputs: list[dict[str, Any]] = []
+        for p in payloads:
+            b_spec = BuildingSpec.model_validate(p["building_spec"])
+            gm_spec = get_ground_motion(p["ground_motion_id"])
+            plan_obj = RetrofitPlan(
+                braces=[BraceSpec.model_validate(b) for b in p.get("braces", [])],
+                dampers=[DamperSpec.model_validate(d) for d in p.get("dampers", [])],
+                jackets=[ColumnJacketSpec.model_validate(j) for j in p.get("jackets", [])],
+                base_isolation=(
+                    BaseIsolationSpec.model_validate(p["base_isolation"])
+                    if p.get("base_isolation")
+                    else None
+                ),
+            )
+            sim_res = _run_simulation_locked(
+                b_spec,
+                gm_spec,
+                retrofit_plan=plan_obj,
+                bidirectional=True,
+                site_class=p.get("site_class", "D"),
+                aftershock=bool(p.get("aftershock", False)),
+                city_id=p.get("city_id"),
+                risk_category=p.get("risk_category", "II"),
+                masonry_infill=bool(p.get("masonry_infill", False)),
+                record_telemetry=True,
+            )
+            outputs.append(
+                {
+                    "specialist_tag": p["specialist_tag"],
+                    "label": p["label"],
+                    "rationale": p["rationale"],
+                    "plan": plan_obj.model_dump(),
+                    "result": sim_res.model_dump(),
+                }
+            )
+        return outputs
+
     def _run_pool() -> list[dict[str, Any]]:
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            return list(pool.map(_specialist_worker, payloads))
+        if disable_multiproc:
+            return _run_sequential_locked()
+        try:
+            with ProcessPoolExecutor(max_workers=max_workers) as pool:
+                return list(pool.map(_specialist_worker, payloads))
+        except Exception:
+            return _run_sequential_locked()
 
     specialist_outputs = await loop.run_in_executor(None, _run_pool)
 
@@ -473,7 +668,7 @@ async def run_retrofit_session_stream(
             "peak_isolator_disp_mm": res_dict.get("peak_isolator_disp_mm", 0.0),
             "runtime_sec": res_dict["runtime_sec"],
         }
-        rid = run_store.save_run(
+        rid = _safe_save_run_to_store(
             session_id=resolved_session_id,
             iteration=idx,
             label=out["label"],
@@ -488,7 +683,7 @@ async def run_retrofit_session_stream(
             summary=summary,
             telemetry=res_dict["telemetry"],
         )
-        saved_runs.append({"run_id": rid, "summary": summary, "plan": plan_dict})
+        saved_runs.append({"run_id": rid, "iteration": idx, "label": out["label"], "summary": summary, "plan": plan_dict})
         yield {
             "event": "specialist_result",
             "session_id": resolved_session_id,
@@ -502,13 +697,24 @@ async def run_retrofit_session_stream(
         }
 
     # Stage 3 & 4: Pareto, Infeasibility Negotiation & Episodic Memory Reflection
-    all_runs = run_store.list_session_runs(resolved_session_id)
-    pareto = compute_pareto_frontier(resolved_session_id)
+    all_runs = _safe_list_session_runs(resolved_session_id)
+    if not all_runs:
+        all_runs = [
+            {"run_id": base_run_id, "iteration": 0, "label": "Baseline (Unretrofitted)", "summary": base_summary, "plan": {}},
+            *saved_runs,
+        ]
+    try:
+        pareto = compute_pareto_frontier(resolved_session_id)
+    except Exception:
+        pareto = {"session_id": resolved_session_id, "all_runs_compact": [], "winners": {}}
     infeasibility = analyze_infeasibility(
         all_runs, resolved_constraints.model_dump(), building
     )
     if infeasibility.get("infeasible"):
-        run_store.save_session_negotiation(resolved_session_id, infeasibility)
+        try:
+            run_store.save_session_negotiation(resolved_session_id, infeasibility)
+        except Exception:
+            pass
         yield {
             "event": "infeasibility_negotiation",
             "session_id": resolved_session_id,
@@ -520,15 +726,18 @@ async def run_retrofit_session_stream(
         if passing:
             winner = min(passing, key=lambda r: float((r["summary"] or {}).get("estimated_retrofit_cost_usd") or 0.0))
             rejected = [r for r in saved_runs if not (r.get("summary") or {}).get("passes_code")]
-            mem_res = record_engineering_lesson(
-                session_id=resolved_session_id,
-                building_spec=building,
-                winning_run=winner,
-                rejected_runs=rejected,
-                site_class=resolved_site_class,
-                city_id=city_id,
-                constraints=resolved_constraints.model_dump(),
-            )
+            try:
+                mem_res = record_engineering_lesson(
+                    session_id=resolved_session_id,
+                    building_spec=building,
+                    winning_run=winner,
+                    rejected_runs=rejected,
+                    site_class=resolved_site_class,
+                    city_id=city_id,
+                    constraints=resolved_constraints.model_dump(),
+                )
+            except Exception:
+                mem_res = {"saved": False}
             if mem_res.get("saved"):
                 yield {
                     "event": "memory_saved",
@@ -537,10 +746,53 @@ async def run_retrofit_session_stream(
                     **mem_res,
                 }
 
+    winners = pareto.get("winners") or {}
+    best_run_id = (
+        winners.get("lowest_cost_run_id")
+        or winners.get("safest_drift_run_id")
+        or (
+            min(
+                saved_runs,
+                key=lambda r: float((r.get("summary") or {}).get("max_drift_pct", 999.0)),
+            )["run_id"]
+            if saved_runs
+            else base_run_id
+        )
+    )
+    runs_summary = [
+        {
+            "run_id": base_run_id,
+            "iteration": 0,
+            "label": "Baseline (Unretrofitted)",
+            "summary": base_summary,
+        },
+        *[
+            {
+                "run_id": r["run_id"],
+                "iteration": r["iteration"],
+                "label": r["label"],
+                "summary": r["summary"],
+            }
+            for r in saved_runs
+        ],
+    ]
+    best_entry = next((r for r in runs_summary if r["run_id"] == best_run_id), runs_summary[-1])
+    best_s = best_entry.get("summary") or {}
+    report_text = (
+        f"Autonomous 3-Specialist Tournament complete for {building.name} @ {gm.name} (Site {resolved_site_class}). "
+        f"Baseline drift: {base_res.max_drift_pct:.2f}% -> Selected {best_entry['label']} ({best_run_id}): "
+        f"drift {float(best_s.get('max_drift_pct', 0.0)):.2f}%, "
+        f"cost ${float(best_s.get('estimated_retrofit_cost_usd', 0.0)):,.0f} USD, "
+        f"code status: {'PASS' if best_s.get('passes_code') else 'REVIEW REQUIRED'}."
+    )
+
     yield {
         "event": "session_complete",
         "session_id": resolved_session_id,
         "agent": "pareto_reflector_agent",
         "pareto": pareto,
         "infeasible": bool(infeasibility.get("infeasible")),
+        "best_run_id": best_run_id,
+        "runs_summary": runs_summary,
+        "text": report_text,
     }

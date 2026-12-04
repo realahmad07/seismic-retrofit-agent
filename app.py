@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
-from typing import Any, AsyncGenerator, Literal, Sequence
+from typing import Any, AsyncGenerator, Callable, Literal, Sequence
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from agent.seismic_agent import run_retrofit_session_stream
-from agent.store import run_store
+from agent.store import resolve_writable_dir, run_store
 from agent.tools import compute_pareto_frontier
 from engine.archetypes import (
     ARCHETYPES,
@@ -85,22 +85,36 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-UPLOADS_DIR = BASE_DIR / "uploads"
-SAMPLES_DIR = BASE_DIR / "samples"
-EXPORTS_DIR = BASE_DIR / "exports"
-STATIC_DIR.mkdir(exist_ok=True)
-UPLOADS_DIR.mkdir(exist_ok=True)
-SAMPLES_DIR.mkdir(exist_ok=True)
-EXPORTS_DIR.mkdir(exist_ok=True)
+if not STATIC_DIR.is_dir():
+    try:
+        STATIC_DIR.mkdir(exist_ok=True)
+    except OSError:
+        pass
+UPLOADS_DIR = resolve_writable_dir(BASE_DIR / "uploads", "uploads")
+BUNDLED_SAMPLES_DIR = BASE_DIR / "samples"
+SAMPLES_DIR = resolve_writable_dir(BUNDLED_SAMPLES_DIR, "samples")
+EXPORTS_DIR = resolve_writable_dir(BASE_DIR / "exports", "exports")
 
-SAMPLE_IFC_PATH = SAMPLES_DIR / "lahore_plaza_3f.ifc"
-if not SAMPLE_IFC_PATH.is_file():
-    generate_sample_ifc(str(SAMPLE_IFC_PATH))
-SAMPLE_PHOTO_PATH = Path(
-    ensure_sample_building_photo(str(SAMPLES_DIR / "lahore_plaza_photo.png"))
+
+def _resolve_sample_file(filename: str, generator: Callable[[str], Any]) -> Path:
+    """Return bundled read-only sample file if present, else generate into writable SAMPLES_DIR."""
+    bundled = BUNDLED_SAMPLES_DIR / filename
+    if bundled.is_file() and bundled.stat().st_size > 0:
+        return bundled
+    target = SAMPLES_DIR / filename
+    if not target.is_file() or target.stat().st_size == 0:
+        generated = generator(str(target))
+        if isinstance(generated, (str, os.PathLike)):
+            return Path(generated)
+    return target
+
+
+SAMPLE_IFC_PATH = _resolve_sample_file("lahore_plaza_3f.ifc", generate_sample_ifc)
+SAMPLE_PHOTO_PATH = _resolve_sample_file(
+    "lahore_plaza_photo.png", ensure_sample_building_photo
 )
-SAMPLE_AT2_PATH = Path(
-    ensure_sample_at2(str(SAMPLES_DIR / "kashmir_2005_nearfault.at2"))
+SAMPLE_AT2_PATH = _resolve_sample_file(
+    "kashmir_2005_nearfault.at2", ensure_sample_at2
 )
 
 app = FastAPI(
@@ -283,7 +297,15 @@ def _load_building(source_type: str, source_id_or_path: str) -> BuildingSpec:
     if kind == "ifc":
         target = Path(source_id_or_path.strip())
         if not target.is_absolute():
-            target = BASE_DIR / target
+            candidate = BASE_DIR / target
+            if candidate.is_file():
+                target = candidate
+            elif (SAMPLES_DIR / target.name).is_file():
+                target = SAMPLES_DIR / target.name
+            elif (UPLOADS_DIR / target.name).is_file():
+                target = UPLOADS_DIR / target.name
+            else:
+                target = candidate
         spec, _ = parse_ifc_to_building_spec(str(target))
         return spec
     raise ValueError(f"Unsupported source_type '{source_type}'")
@@ -548,6 +570,7 @@ def api_health() -> dict[str, Any]:
         "opensees_ready": opensees_ready,
         "gemini_configured": _is_gemini_configured(),
         "db_backend": run_store.db_backend,
+        "db_fallback_used": run_store.fallback_used,
     }
 
 
@@ -585,7 +608,11 @@ def api_catalog() -> dict[str, Any]:
         "cities": PAKISTAN_CITIES,
         "risk_categories": RISK_CATEGORIES,
         "sample_ifc": {
-            "path": "samples/lahore_plaza_3f.ifc",
+            "path": (
+                SAMPLE_IFC_PATH.relative_to(BASE_DIR).as_posix()
+                if SAMPLE_IFC_PATH.is_relative_to(BASE_DIR)
+                else SAMPLE_IFC_PATH.as_posix()
+            ),
             "name": "Lahore Soft-Story Commercial Plaza (3F IFC4)",
             "available": SAMPLE_IFC_PATH.is_file(),
         },
@@ -682,7 +709,10 @@ async def api_upload_ifc(file: UploadFile = File(...)) -> dict[str, Any]:
         saved_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"Invalid IFC file: {exc}") from exc
 
-    rel_path = saved_path.relative_to(BASE_DIR).as_posix()
+    try:
+        rel_path = saved_path.relative_to(BASE_DIR).as_posix()
+    except ValueError:
+        rel_path = saved_path.as_posix()
     return {
         "ifc_path": rel_path,
         "metadata": metadata,

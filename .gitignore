@@ -7,3 +7,6 @@ data/
 uploads/
 exports/
 *.db
+
+.vercel
+.env*
