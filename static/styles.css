@@ -2555,3 +2555,108 @@ html[dir="rtl"] .header-center { text-align: center; }
 }
 
 /* 7. Zero border-radius 4px */
+
+/* --- Solid Opaque Sign-In Modal & Responsive Layout Guards --- */
+#auth-modal {
+  background: rgba(15, 23, 42, 0.52);
+  backdrop-filter: blur(4px);
+}
+#auth-modal .auth-shell {
+  background: #FFFFFF !important;
+  backdrop-filter: none !important;
+  border: 1px solid #E5E7EB;
+  color: #111827;
+}
+#btn-auth-google:hover {
+  border-color: #1D4ED8 !important;
+  background: #F9FAFB !important;
+}
+
+/* Responsive Layout & Aspect-Ratio Guards across Laptop, Tablet & Mobile */
+html, body {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
+
+@media (max-width: 1366px) {
+  .top-header {
+    padding: 0 8px;
+    gap: 6px;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .hud-left {
+    width: 236px;
+  }
+  .hud-right {
+    width: 272px;
+  }
+  .viewport-toolbar {
+    max-width: calc(100vw - 532px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .viewport-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .header-center {
+    display: none;
+  }
+  .top-header {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .top-header::-webkit-scrollbar {
+    display: none;
+  }
+  .hud-left {
+    width: 220px;
+  }
+  .hud-right {
+    width: 248px;
+  }
+  .viewport-toolbar {
+    max-width: calc(100vw - 490px);
+  }
+  .bottom-scrubber,
+  .timeline-bar {
+    max-width: calc(100vw - 490px);
+  }
+}
+
+@media (max-width: 768px) {
+  .top-header {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+  }
+  .hud-left,
+  .hud-right {
+    width: min(86vw, 300px);
+    max-height: 55vh;
+    z-index: 35;
+  }
+  .viewport-toolbar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100vw - 16px);
+    transform: none;
+    overflow-x: auto;
+  }
+  .bottom-scrubber,
+  .timeline-bar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100vw - 16px);
+    transform: none;
+  }
+  .vv-modal-shell {
+    width: min(94vw, 420px);
+    max-height: 90vh;
+  }
+}
