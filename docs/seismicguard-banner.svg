@@ -1,0 +1,415 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-label="SeismicGuard — Autonomous Multi-Agent Structural Engineer Banner">
+  <title>SeismicGuard — Autonomous Multi-Agent Structural Engineer</title>
+  <desc>Three-column architectural engineering sheet showing Soft-Story Collapse hazard (4.04% peak drift), Google ADK + OpenSeesPy multi-agent retrofit pipeline, and Base-Isolated verified survival (0.38% peak drift, -91% reduction).</desc>
+
+  <defs>
+    <!-- Swiss Daylight CAD Micro-Grid -->
+    <pattern id="cad-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#E2E8F0" stroke-width="0.6" opacity="0.65"/>
+    </pattern>
+    <pattern id="cad-grid-major" width="100" height="100" patternUnits="userSpaceOnUse">
+      <rect width="100" height="100" fill="url(#cad-grid)"/>
+      <path d="M 100 0 L 0 0 0 100" fill="none" stroke="#CBD5E1" stroke-width="0.85" opacity="0.55"/>
+    </pattern>
+
+    <!-- Masonry Infill Hatch Pattern -->
+    <pattern id="masonry-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="#94A3B8" stroke-width="1" opacity="0.45"/>
+    </pattern>
+
+    <!-- Subtle Ground Hatch -->
+    <pattern id="ground-hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+      <line x1="0" y1="0" x2="0" y2="10" stroke="#94A3B8" stroke-width="1" opacity="0.4"/>
+    </pattern>
+
+    <!-- Arrowhead Markers -->
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748B"/>
+    </marker>
+
+    <!-- Soft Card Shadow -->
+    <filter id="card-shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <style><![CDATA[
+    .font-sans { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    .font-mono { font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; }
+
+    /* Live status dot pulse */
+    @keyframes status-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.35); }
+    }
+    .status-dot {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: status-pulse 2.2s ease-in-out infinite;
+    }
+
+    /* Column 01: Soft-story severe sway */
+    @keyframes sway-hazard {
+      0%, 100% { transform: skewX(0deg); }
+      25% { transform: skewX(-7.5deg); }
+      75% { transform: skewX(7.5deg); }
+    }
+    .hazard-frame {
+      transform-origin: 212px 320px;
+      animation: sway-hazard 2.4s ease-in-out infinite;
+    }
+
+    /* Column 01: Plastic hinge yield rings */
+    @keyframes hinge-pulse {
+      0%, 100% { opacity: 0.95; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(1.65); }
+    }
+    .hinge-ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: hinge-pulse 1.2s ease-in-out infinite;
+    }
+
+    /* Seismic P/S ground wave flow */
+    @keyframes wave-flow {
+      from { stroke-dashoffset: 0; }
+      to { stroke-dashoffset: -48; }
+    }
+    .seismic-wave {
+      stroke-dasharray: 12 4;
+      animation: wave-flow 1.4s linear infinite;
+    }
+
+    /* Column 02: Agent pipeline flow pulses */
+    @keyframes pipe-flow {
+      from { stroke-dashoffset: 24; }
+      to { stroke-dashoffset: 0; }
+    }
+    .flow-line {
+      stroke-dasharray: 5 4;
+      animation: pipe-flow 1.1s linear infinite;
+    }
+    .flow-line-slow {
+      stroke-dasharray: 4 4;
+      animation: pipe-flow 1.8s linear infinite;
+    }
+
+    /* Column 02: Active node highlight cycle */
+    @keyframes node-glow {
+      0%, 100% { stroke-opacity: 0.45; }
+      50% { stroke-opacity: 1; }
+    }
+    .node-pulse-1 { animation: node-glow 3.2s ease-in-out infinite 0s; }
+    .node-pulse-2 { animation: node-glow 3.2s ease-in-out infinite 0.8s; }
+    .node-pulse-3 { animation: node-glow 3.2s ease-in-out infinite 1.6s; }
+    .node-pulse-4 { animation: node-glow 3.2s ease-in-out infinite 2.4s; }
+
+    /* Column 03: Shifting ground slab beneath isolators */
+    @keyframes ground-shift {
+      0%, 100% { transform: translateX(0px); }
+      25% { transform: translateX(-11px); }
+      75% { transform: translateX(11px); }
+    }
+    .shifting-ground {
+      animation: ground-shift 2.4s ease-in-out infinite;
+    }
+
+    /* Column 03: Lead-rubber isolator shear */
+    @keyframes isolator-shear {
+      0%, 100% { transform: skewX(0deg); }
+      25% { transform: skewX(18deg); }
+      75% { transform: skewX(-18deg); }
+    }
+    .lrb-pad {
+      transform-box: fill-box;
+      transform-origin: top center;
+      animation: isolator-shear 2.4s ease-in-out infinite;
+    }
+
+    /* Column 03: Calm isolated superstructure */
+    @keyframes calm-superstructure {
+      0%, 100% { transform: translateX(0px); }
+      25% { transform: translateX(-1.2px); }
+      75% { transform: translateX(1.2px); }
+    }
+    .isolated-frame {
+      animation: calm-superstructure 2.4s ease-in-out infinite;
+    }
+  ]]></style>
+
+  <!-- Outer Architectural Drafting Sheet -->
+  <rect x="1" y="1" width="1198" height="478" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1196" height="476" rx="11" fill="url(#cad-grid-major)"/>
+
+  <!-- CAD Registration Corner Crosshairs -->
+  <g stroke="#94A3B8" stroke-width="1" opacity="0.7">
+    <path d="M 10 18 L 10 10 L 18 10"/>
+    <path d="M 1182 10 L 1190 10 L 1190 18"/>
+    <path d="M 10 462 L 10 470 L 18 470"/>
+    <path d="M 1182 470 L 1190 470 L 1190 462"/>
+  </g>
+
+  <!-- ==================== HEADER BAND ==================== -->
+  <rect x="2" y="2" width="1196" height="80" rx="11" fill="#FFFFFF" opacity="0.92"/>
+  <line x1="2" y1="82" x2="1198" y2="82" stroke="#CBD5E1" stroke-width="1"/>
+
+  <!-- Minimal Architectural Emblem -->
+  <g transform="translate(28, 19)">
+    <rect x="0" y="0" width="44" height="44" rx="8" fill="#0F172A"/>
+    <!-- 3-story structural frame icon -->
+    <rect x="10" y="9" width="24" height="22" fill="none" stroke="#F8FAFC" stroke-width="1.8"/>
+    <line x1="10" y1="16.5" x2="34" y2="16.5" stroke="#94A3B8" stroke-width="1.3"/>
+    <line x1="10" y1="24" x2="34" y2="24" stroke="#94A3B8" stroke-width="1.3"/>
+    <!-- Chevron retrofit brace -->
+    <polyline points="11,31 22,17 33,31" fill="none" stroke="#10B981" stroke-width="2" stroke-linejoin="round"/>
+    <!-- Base isolation pads -->
+    <rect x="8.5" y="33.5" width="7" height="3" rx="1" fill="#10B981"/>
+    <rect x="28.5" y="33.5" width="7" height="3" rx="1" fill="#10B981"/>
+  </g>
+
+  <!-- Brand Title & Tagline -->
+  <text x="86" y="42" class="font-sans" font-size="24" font-weight="800" letter-spacing="1.6" fill="#0F172A">SEISMICGUARD</text>
+  <text x="86" y="62" class="font-sans" font-size="12.5" font-weight="500" fill="#475569">Autonomous Multi-Agent Structural Engineer · 3D Nonlinear OpenSeesPy · BCP-2021</text>
+
+  <!-- Live Status Indicator Pill -->
+  <g transform="translate(866, 26)">
+    <rect x="0" y="0" width="306" height="30" rx="15" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+    <circle cx="18" cy="15" r="4.5" fill="#10B981" class="status-dot"/>
+    <circle cx="18" cy="15" r="2.5" fill="#059669"/>
+    <text x="31" y="19" class="font-mono" font-size="10.5" font-weight="700" letter-spacing="0.6" fill="#0F172A">GOOGLE ADK · OPENSEESPY 3D · CLOUD RUN</text>
+  </g>
+
+  <!-- ==================== COLUMN 01: THE HAZARD ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="28" y="98" width="368" height="326" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+  </g>
+  <!-- Column 01 Header -->
+  <rect x="28" y="98" width="368" height="4" rx="2" fill="#DC2626"/>
+  <text x="44" y="122" class="font-mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#DC2626">01 / THE HAZARD</text>
+  <text x="44" y="140" class="font-sans" font-size="15" font-weight="700" fill="#0F172A">Soft-Story Collapse</text>
+  <line x1="44" y1="150" x2="380" y2="150" stroke="#F1F5F9" stroke-width="1"/>
+
+  <!-- Column 01 Blueprint Viewport -->
+  <rect x="44" y="158" width="336" height="206" rx="6" fill="#FEF2F2" fill-opacity="0.35" stroke="#FECACA" stroke-width="1"/>
+  <!-- Viewport top-right technical tag -->
+  <text x="368" y="175" text-anchor="end" class="font-mono" font-size="9" font-weight="600" fill="#B91C1C">ZONE 4 · PGA 0.42g</text>
+
+  <!-- Reference vertical plumb line -->
+  <line x1="152" y1="184" x2="152" y2="320" stroke="#94A3B8" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>
+  <!-- Drift indicator arrow at roof -->
+  <line x1="152" y1="186" x2="174" y2="186" stroke="#DC2626" stroke-width="1.4"/>
+  <text x="179" y="189" class="font-mono" font-size="9" font-weight="700" fill="#DC2626">Δ 4.04%</text>
+
+  <!-- Animated Swaying 3-Story Concrete Frame (Open Ground Floor) -->
+  <g class="hazard-frame">
+    <!-- Upper 2 stories masonry infill panels -->
+    <rect x="156" y="198" width="52" height="34" fill="url(#masonry-hatch)" stroke="#CBD5E1" stroke-width="0.8"/>
+    <rect x="216" y="198" width="52" height="34" fill="url(#masonry-hatch)" stroke="#CBD5E1" stroke-width="0.8"/>
+    <rect x="156" y="238" width="52" height="34" fill="url(#masonry-hatch)" stroke="#CBD5E1" stroke-width="0.8"/>
+    <rect x="216" y="238" width="52" height="34" fill="url(#masonry-hatch)" stroke="#CBD5E1" stroke-width="0.8"/>
+
+    <!-- RC Columns (3 bays: x=152, 212, 272) -->
+    <g stroke="#334155" stroke-width="4.5" stroke-linecap="square">
+      <line x1="152" y1="194" x2="152" y2="320"/>
+      <line x1="212" y1="194" x2="212" y2="320"/>
+      <line x1="272" y1="194" x2="272" y2="320"/>
+    </g>
+
+    <!-- RC Floor Slabs / Beams -->
+    <g stroke="#1E293B" stroke-width="5" stroke-linecap="square">
+      <line x1="147" y1="194" x2="277" y2="194"/>
+      <line x1="147" y1="235" x2="277" y2="235"/>
+      <line x1="147" y1="275" x2="277" y2="275"/>
+    </g>
+
+    <!-- Open Ground Floor Label -->
+    <text x="212" y="302" text-anchor="middle" class="font-mono" font-size="8.5" font-weight="600" fill="#991B1B" opacity="0.85">OPEN SOFT STORY</text>
+
+    <!-- Crimson Plastic-Hinge Yield Markers (Top & Bottom of Ground Columns) -->
+    <g>
+      <!-- Top of ground columns (y=277) -->
+      <circle cx="152" cy="277" r="6.5" fill="none" stroke="#EF4444" stroke-width="1.6" class="hinge-ring"/>
+      <circle cx="152" cy="277" r="3.2" fill="#DC2626"/>
+      <circle cx="212" cy="277" r="6.5" fill="none" stroke="#EF4444" stroke-width="1.6" class="hinge-ring"/>
+      <circle cx="212" cy="277" r="3.2" fill="#DC2626"/>
+      <circle cx="272" cy="277" r="6.5" fill="none" stroke="#EF4444" stroke-width="1.6" class="hinge-ring"/>
+      <circle cx="272" cy="277" r="3.2" fill="#DC2626"/>
+      <!-- Base of ground columns (y=318) -->
+      <circle cx="152" cy="318" r="6" fill="none" stroke="#EF4444" stroke-width="1.5" class="hinge-ring"/>
+      <circle cx="152" cy="318" r="3" fill="#DC2626"/>
+      <circle cx="212" cy="318" r="6" fill="none" stroke="#EF4444" stroke-width="1.5" class="hinge-ring"/>
+      <circle cx="212" cy="318" r="3" fill="#DC2626"/>
+      <circle cx="272" cy="318" r="6" fill="none" stroke="#EF4444" stroke-width="1.5" class="hinge-ring"/>
+      <circle cx="272" cy="318" r="3" fill="#DC2626"/>
+    </g>
+  </g>
+
+  <!-- Ground Datum & Seismic P/S Wave -->
+  <line x1="60" y1="322" x2="364" y2="322" stroke="#475569" stroke-width="2"/>
+  <rect x="60" y="322" width="304" height="10" fill="url(#ground-hatch)"/>
+  <path d="M 64 344 Q 76 332 88 344 T 112 344 T 136 344 T 160 344 T 184 344 T 208 344 T 232 344 T 256 344 T 280 344 T 304 344 T 328 344 T 352 344" fill="none" stroke="#DC2626" stroke-width="2" class="seismic-wave"/>
+  <text x="64" y="358" class="font-mono" font-size="8.5" font-weight="600" fill="#B91C1C">P/S GROUND WAVE · PLASTIC HINGES FORMING</text>
+
+  <!-- Column 01 Metric Pill -->
+  <rect x="44" y="376" width="336" height="34" rx="6" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
+  <text x="212" y="397" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#B91C1C">4.04% Peak Drift · Fails BCP-2021 2.00%</text>
+
+  <!-- ==================== COLUMN 02: CHANGE OF AGENTS ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="416" y="98" width="368" height="326" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+  </g>
+  <!-- Column 02 Header -->
+  <rect x="416" y="98" width="368" height="4" rx="2" fill="#2563EB"/>
+  <text x="432" y="122" class="font-mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#1D4ED8">02 / CHANGE OF AGENTS</text>
+  <text x="432" y="140" class="font-sans" font-size="15" font-weight="700" fill="#0F172A">Google ADK + Physics</text>
+  <line x1="432" y1="150" x2="768" y2="150" stroke="#F1F5F9" stroke-width="1"/>
+
+  <!-- Column 02 Pipeline Viewport -->
+  <rect x="432" y="158" width="336" height="206" rx="6" fill="#EFF6FF" fill-opacity="0.38" stroke="#BFDBFE" stroke-width="1"/>
+
+  <!-- Pipeline Connectors (Animated Flow Pulses) -->
+  <!-- Photo/IFC4 -> Diagnostician -->
+  <line x1="600" y1="194" x2="600" y2="210" stroke="#2563EB" stroke-width="1.8" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <!-- Diagnostician -> 3 Parallel Specialists -->
+  <path d="M 600 242 L 600 250 L 494 250 L 494 260" fill="none" stroke="#2563EB" stroke-width="1.6" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <line x1="600" y1="242" x2="600" y2="260" stroke="#2563EB" stroke-width="1.6" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <path d="M 600 242 L 600 250 L 706 250 L 706 260" fill="none" stroke="#2563EB" stroke-width="1.6" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <!-- 3 Parallel Specialists -> Red-Team Critic -->
+  <path d="M 494 298 L 494 307 L 600 307 L 600 315" fill="none" stroke="#2563EB" stroke-width="1.6" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <line x1="600" y1="298" x2="600" y2="315" stroke="#2563EB" stroke-width="1.6" class="flow-line" marker-end="url(#arrow-blue)"/>
+  <path d="M 706 298 L 706 307 L 600 307" fill="none" stroke="#2563EB" stroke-width="1.6" class="flow-line"/>
+  <!-- Feedback Loop Arrow (Critic -> Specialists) -->
+  <path d="M 744 334 L 758 334 L 758 279 L 748 279" fill="none" stroke="#64748B" stroke-width="1.3" class="flow-line-slow" marker-end="url(#arrow-slate)"/>
+
+  <!-- Node 1: Photo / IFC4 -->
+  <g class="node-pulse-1">
+    <rect x="526" y="168" width="148" height="26" rx="13" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="600" y="185" text-anchor="middle" class="font-mono" font-size="10.5" font-weight="700" fill="#1E3A8A">Photo / IFC4 Input</text>
+  </g>
+
+  <!-- Node 2: Diagnostician -->
+  <g class="node-pulse-2">
+    <rect x="492" y="212" width="216" height="30" rx="6" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5"/>
+    <text x="600" y="231" text-anchor="middle" class="font-sans" font-size="11.5" font-weight="700" fill="#0F172A">Diagnostician · 3D OpenSeesPy</text>
+  </g>
+
+  <!-- Node 3: 3 Parallel Specialists -->
+  <g class="node-pulse-3">
+    <!-- Braces -->
+    <rect x="444" y="262" width="98" height="36" rx="6" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4"/>
+    <text x="493" y="278" text-anchor="middle" class="font-sans" font-size="11" font-weight="700" fill="#1E40AF">Braces</text>
+    <text x="493" y="291" text-anchor="middle" class="font-mono" font-size="8.5" fill="#64748B">Chevron / BRB</text>
+    <!-- Jackets -->
+    <rect x="551" y="262" width="98" height="36" rx="6" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4"/>
+    <text x="600" y="278" text-anchor="middle" class="font-sans" font-size="11" font-weight="700" fill="#1E40AF">Jackets</text>
+    <text x="600" y="291" text-anchor="middle" class="font-mono" font-size="8.5" fill="#64748B">RC / FRP Wrap</text>
+    <!-- Base Isolation -->
+    <rect x="658" y="262" width="90" height="36" rx="6" fill="#ECFDF5" stroke="#059669" stroke-width="1.5"/>
+    <text x="703" y="278" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="700" fill="#047857">Base Isolation</text>
+    <text x="703" y="291" text-anchor="middle" class="font-mono" font-size="8.5" fill="#059669">LRB Bearings</text>
+  </g>
+
+  <!-- Node 4: Red-Team Critic + 49-Clause Code RAG + Structural Copilot -->
+  <g class="node-pulse-4">
+    <rect x="444" y="317" width="300" height="36" rx="6" fill="#0F172A" stroke="#1E40AF" stroke-width="1.4"/>
+    <text x="594" y="333" text-anchor="middle" class="font-sans" font-size="10.5" font-weight="700" fill="#FFFFFF">Red-Team Critic + 49-Clause Code RAG</text>
+    <text x="594" y="346" text-anchor="middle" class="font-mono" font-size="8.5" fill="#93C5FD">+ Bilingual Structural Copilot (EN / اردو)</text>
+  </g>
+
+  <!-- Column 02 Metric Pill -->
+  <rect x="432" y="376" width="336" height="34" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+  <text x="600" y="397" text-anchor="middle" class="font-mono" font-size="11" font-weight="700" fill="#1E40AF">10 Retrofit Techs · &lt;1% Solver V&amp;V Error</text>
+
+  <!-- ==================== COLUMN 03: VERIFIED SURVIVAL ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="804" y="98" width="368" height="326" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+  </g>
+  <!-- Column 03 Header -->
+  <rect x="804" y="98" width="368" height="4" rx="2" fill="#059669"/>
+  <text x="820" y="122" class="font-mono" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#059669">03 / VERIFIED SURVIVAL</text>
+  <text x="820" y="140" class="font-sans" font-size="15" font-weight="700" fill="#0F172A">Base-Isolated &amp; Stabilized</text>
+  <line x1="820" y1="150" x2="1156" y2="150" stroke="#F1F5F9" stroke-width="1"/>
+
+  <!-- Column 03 Blueprint Viewport -->
+  <rect x="820" y="158" width="336" height="206" rx="6" fill="#ECFDF5" fill-opacity="0.4" stroke="#A7F3D0" stroke-width="1"/>
+  <!-- Verification Badge -->
+  <rect x="976" y="166" width="170" height="18" rx="9" fill="#D1FAE5" stroke="#6EE7B7" stroke-width="0.9"/>
+  <text x="1061" y="178" text-anchor="middle" class="font-mono" font-size="8.5" font-weight="700" fill="#065F46">✓ BCP-2021 PASS · IO</text>
+
+  <!-- Calm Upright Emerald-Framed Superstructure -->
+  <g class="isolated-frame">
+    <!-- Subtle calm interior fill -->
+    <rect x="928" y="194" width="120" height="114" fill="#FFFFFF" fill-opacity="0.75"/>
+    <!-- Steel chevron stabilizing braces in outer bays -->
+    <polyline points="928,308 958,270 988,308" fill="none" stroke="#10B981" stroke-width="2" opacity="0.75"/>
+    <polyline points="988,308 1018,270 1048,308" fill="none" stroke="#10B981" stroke-width="2" opacity="0.75"/>
+
+    <!-- Emerald Structural Columns -->
+    <g stroke="#047857" stroke-width="4.5" stroke-linecap="square">
+      <line x1="928" y1="194" x2="928" y2="308"/>
+      <line x1="988" y1="194" x2="988" y2="308"/>
+      <line x1="1048" y1="194" x2="1048" y2="308"/>
+    </g>
+
+    <!-- Emerald Floor Slabs & Rigid Base Transfer Beam -->
+    <g stroke="#065F46" stroke-width="5" stroke-linecap="square">
+      <line x1="922" y1="194" x2="1054" y2="194"/>
+      <line x1="922" y1="232" x2="1054" y2="232"/>
+      <line x1="922" y1="270" x2="1054" y2="270"/>
+      <line x1="918" y1="308" x2="1058" y2="308"/>
+    </g>
+
+    <!-- Calm Roof Drift Label -->
+    <text x="908" y="200" text-anchor="end" class="font-mono" font-size="9" font-weight="700" fill="#047857">Δ 0.38%</text>
+  </g>
+
+  <!-- Lead-Rubber Base Isolators (LRB Bearings) -->
+  <g>
+    <!-- Left LRB -->
+    <g class="lrb-pad">
+      <rect x="919" y="311" width="18" height="11" rx="1.5" fill="#1E293B" stroke="#0F172A" stroke-width="1"/>
+      <line x1="920" y1="314.5" x2="936" y2="314.5" stroke="#94A3B8" stroke-width="1"/>
+      <line x1="920" y1="318.5" x2="936" y2="318.5" stroke="#94A3B8" stroke-width="1"/>
+      <rect x="926" y="311.5" width="4" height="10" fill="#10B981"/>
+    </g>
+    <!-- Center LRB -->
+    <g class="lrb-pad">
+      <rect x="979" y="311" width="18" height="11" rx="1.5" fill="#1E293B" stroke="#0F172A" stroke-width="1"/>
+      <line x1="980" y1="314.5" x2="996" y2="314.5" stroke="#94A3B8" stroke-width="1"/>
+      <line x1="980" y1="318.5" x2="996" y2="318.5" stroke="#94A3B8" stroke-width="1"/>
+      <rect x="986" y="311.5" width="4" height="10" fill="#10B981"/>
+    </g>
+    <!-- Right LRB -->
+    <g class="lrb-pad">
+      <rect x="1039" y="311" width="18" height="11" rx="1.5" fill="#1E293B" stroke="#0F172A" stroke-width="1"/>
+      <line x1="1040" y1="314.5" x2="1056" y2="314.5" stroke="#94A3B8" stroke-width="1"/>
+      <line x1="1040" y1="318.5" x2="1056" y2="318.5" stroke="#94A3B8" stroke-width="1"/>
+      <rect x="1046" y="311.5" width="4" height="10" fill="#10B981"/>
+    </g>
+  </g>
+
+  <!-- Animated Shifting Ground Slab Beneath Isolators -->
+  <g class="shifting-ground">
+    <line x1="848" y1="324" x2="1128" y2="324" stroke="#334155" stroke-width="2.2"/>
+    <rect x="848" y="324" width="280" height="11" fill="url(#ground-hatch)"/>
+    <!-- Bidirectional ground motion arrows -->
+    <line x1="956" y1="345" x2="1020" y2="345" stroke="#059669" stroke-width="1.6"/>
+    <polygon points="956,345 963,341.5 963,348.5" fill="#059669"/>
+    <polygon points="1020,345 1013,341.5 1013,348.5" fill="#059669"/>
+  </g>
+  <text x="988" y="359" text-anchor="middle" class="font-mono" font-size="8.5" font-weight="600" fill="#047857">LEAD-RUBBER BASE ISOLATORS ABSORBING GROUND SHIFT</text>
+
+  <!-- Column 03 Metric Pill -->
+  <rect x="820" y="376" width="336" height="34" rx="6" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
+  <text x="988" y="397" text-anchor="middle" class="font-mono" font-size="10.2" font-weight="700" fill="#047857">0.38% Peak Drift · -91% Reduction · Immediate Occupancy</text>
+
+  <!-- ==================== FOOTER COLOPHON ==================== -->
+  <rect x="2" y="438" width="1196" height="40" rx="11" fill="#FFFFFF" opacity="0.94"/>
+  <line x1="2" y1="438" x2="1198" y2="438" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="600" y="463" text-anchor="middle" class="font-mono" font-size="11" font-weight="600" fill="#475569">
+    <tspan font-weight="800" fill="#0F172A">DELIVERABLES:</tspan> IFC4 BIM · AutoCAD .DXF · PEC PDF Dossier · Provincial PKR BOQ · District Triage · 9-Tool MCP · EN / اردو
+  </text>
+</svg>

@@ -1,5 +1,7 @@
 <div align="center">
 
+![SeismicGuard — Autonomous AI Structural Engineer](docs/seismicguard-banner.svg)
+
 # 🏗️ SeismicGuard
 
 ### **Autonomous Agentic AI Structural Engineer for BCP-2021 Seismic Retrofitting**
